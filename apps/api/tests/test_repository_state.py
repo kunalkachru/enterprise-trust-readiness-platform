@@ -127,7 +127,72 @@ class RepositoryStateTests(unittest.TestCase):
         self.assertEqual(validation_run["finding_id"], "finding_1")
         self.assertEqual(validation_run["status"], "success")
         self.assertEqual(validation_run["checks"][0]["status"], "passed")
+        self.assertEqual(validation_run["execution_mode"], "proposal_review")
+        self.assertEqual(validation_run["history"][0]["execution_mode"], "proposal_review")
         self.assertEqual(state.get_finding_status("repo_demo", "finding_1"), "validated")
+
+    def test_in_memory_state_executes_target_repo_validation_after_local_apply(self) -> None:
+        state = build_demo_repository_state()
+        state.approve_finding("repo_demo", "finding_1")
+        state.generate_patch_proposal("repo_demo", "finding_1")
+        state.generate_validation_run("repo_demo", "finding_1")
+        state.prepare_pr_export("repo_demo", "finding_1")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_path = Path(temp_dir) / "target-repo"
+            repo_path.mkdir()
+            self._init_committed_repo(repo_path)
+            (repo_path / "package.json").write_text(
+                '{"name":"target-repo","private":true,"scripts":{"test":"node -e \\"console.log(\\\'repo validation ok\\\')\\""}}\n'
+            )
+            subprocess.run(["git", "add", "package.json"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "commit", "-m", "add package test"], cwd=repo_path, check=True, capture_output=True, text=True)
+            state.apply_pr_export_to_target_repo("repo_demo", "finding_1", repo_path)
+
+            validation_run = state.execute_validation_run_against_target_repo("repo_demo", "finding_1")
+
+            self.assertEqual(validation_run["status"], "success")
+            self.assertEqual(validation_run["execution_mode"], "target_repo")
+            self.assertEqual(validation_run["target_repo_path"], str(repo_path))
+            self.assertEqual(validation_run["command_results"][0]["status"], "passed")
+            self.assertGreaterEqual(len(validation_run["history"]), 2)
+
+    def test_in_memory_state_blocks_target_repo_validation_without_local_apply(self) -> None:
+        state = build_demo_repository_state()
+        state.approve_finding("repo_demo", "finding_1")
+        state.generate_patch_proposal("repo_demo", "finding_1")
+        state.generate_validation_run("repo_demo", "finding_1")
+
+        validation_run = state.execute_validation_run_against_target_repo("repo_demo", "finding_1")
+
+        self.assertEqual(validation_run["status"], "blocked")
+        self.assertIn("local git apply", validation_run["summary"].lower())
+        self.assertEqual(validation_run["execution_mode"], "target_repo")
+
+    def test_in_memory_state_appends_target_repo_validation_history_on_rerun(self) -> None:
+        state = build_demo_repository_state()
+        state.approve_finding("repo_demo", "finding_1")
+        state.generate_patch_proposal("repo_demo", "finding_1")
+        state.generate_validation_run("repo_demo", "finding_1")
+        state.prepare_pr_export("repo_demo", "finding_1")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_path = Path(temp_dir) / "target-repo"
+            repo_path.mkdir()
+            self._init_committed_repo(repo_path)
+            (repo_path / "package.json").write_text(
+                '{"name":"target-repo","private":true,"scripts":{"test":"node -e \\"console.log(\\\'repo validation ok\\\')\\""}}\n'
+            )
+            subprocess.run(["git", "add", "package.json"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "commit", "-m", "add package test"], cwd=repo_path, check=True, capture_output=True, text=True)
+            state.apply_pr_export_to_target_repo("repo_demo", "finding_1", repo_path)
+
+            first_run = state.execute_validation_run_against_target_repo("repo_demo", "finding_1")
+            second_run = state.execute_validation_run_against_target_repo("repo_demo", "finding_1")
+
+            self.assertEqual(first_run["status"], "success")
+            self.assertEqual(second_run["status"], "success")
+            self.assertGreaterEqual(len(second_run["history"]), 3)
 
     def test_in_memory_state_prepares_pr_export_after_validation(self) -> None:
         state = build_demo_repository_state()
@@ -412,6 +477,32 @@ class RepositoryStateTests(unittest.TestCase):
             self.assertEqual(second_state.get_patch_proposal("repo_demo", "finding_1")["status"], "generated")
             self.assertEqual(second_state.get_validation_run("repo_demo", "finding_1")["status"], "success")
             self.assertEqual(second_state.get_pr_export("repo_demo", "finding_1")["status"], "prepared")
+
+    def test_sqlite_backed_state_persists_target_repo_validation_history(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "state-store.sqlite3"
+            repo_path = Path(temp_dir) / "target-repo"
+            repo_path.mkdir()
+            self._init_committed_repo(repo_path)
+            (repo_path / "package.json").write_text(
+                '{"name":"target-repo","private":true,"scripts":{"test":"node -e \\"console.log(\\\'repo validation ok\\\')\\""}}\n'
+            )
+            subprocess.run(["git", "add", "package.json"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "commit", "-m", "add package test"], cwd=repo_path, check=True, capture_output=True, text=True)
+
+            first_state = SQLiteBackedRepositoryState.bootstrap_demo(state_path)
+            first_state.approve_finding("repo_demo", "finding_1")
+            first_state.generate_patch_proposal("repo_demo", "finding_1")
+            first_state.generate_validation_run("repo_demo", "finding_1")
+            first_state.prepare_pr_export("repo_demo", "finding_1")
+            first_state.apply_pr_export_to_target_repo("repo_demo", "finding_1", repo_path)
+            first_state.execute_validation_run_against_target_repo("repo_demo", "finding_1")
+
+            second_state = SQLiteBackedRepositoryState.bootstrap_demo(state_path)
+            validation_run = second_state.get_validation_run("repo_demo", "finding_1")
+
+            self.assertEqual(validation_run["execution_mode"], "target_repo")
+            self.assertGreaterEqual(len(validation_run["history"]), 2)
 
     def test_sqlite_backed_state_persists_remote_and_github_artifacts(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

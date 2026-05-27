@@ -50,6 +50,9 @@ class RepositoryState(Protocol):
     def get_validation_run(self, repository_id: str, finding_id: str) -> dict[str, object] | None:
         ...
 
+    def execute_validation_run_against_target_repo(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        ...
+
     def prepare_pr_export(self, repository_id: str, finding_id: str) -> dict[str, object]:
         ...
 
@@ -229,10 +232,15 @@ class InMemoryRepositoryState:
         if current_status != "patch_generated":
             raise ValueError("Finding is not ready for validation")
 
+        ran_at = self._current_timestamp()
+        command_results: list[dict[str, object]] = []
         validation_run = {
             "finding_id": finding_id,
             "status": "success",
             "summary": "Validation checks passed for the generated patch proposal.",
+            "execution_mode": "proposal_review",
+            "target_repo_path": None,
+            "command_results": command_results,
             "checks": [
                 {
                     "name": "Original rule re-check",
@@ -245,6 +253,15 @@ class InMemoryRepositoryState:
                     "detail": "Touched files stay limited to the auth boundary and route entrypoints.",
                 },
             ],
+            "history": [
+                {
+                    "ran_at": ran_at,
+                    "execution_mode": "proposal_review",
+                    "status": "success",
+                    "target_repo_path": None,
+                    "command_results": command_results,
+                }
+            ],
         }
         self._validation_runs.setdefault(repository_id, {})[finding_id] = validation_run
         self._finding_statuses.setdefault(repository_id, {})[finding_id] = "validated"
@@ -256,6 +273,81 @@ class InMemoryRepositoryState:
         if validation_run is None:
             return None
         return dict(validation_run)
+
+    def execute_validation_run_against_target_repo(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        self.get_finding_status(repository_id, finding_id)
+        existing = self.get_validation_run(repository_id, finding_id)
+        if existing is None:
+            raise ValueError("Finding is not ready for validation")
+
+        local_git_apply = self.get_local_git_apply(repository_id, finding_id)
+        if local_git_apply is None or local_git_apply.get("status") != "staged":
+            blocked_result = {
+                **existing,
+                "status": "blocked",
+                "summary": "Local git apply must succeed before target-repo validation can run.",
+                "execution_mode": "target_repo",
+                "target_repo_path": None,
+                "command_results": [],
+                "checks": [
+                    {
+                        "name": "Target repository readiness",
+                        "status": "blocked",
+                        "detail": "Apply the reviewed patch to a real target repository before executing repository validation.",
+                    }
+                ],
+                "history": existing.get("history", []) + [
+                    {
+                        "ran_at": self._current_timestamp(),
+                        "execution_mode": "target_repo",
+                        "status": "blocked",
+                        "target_repo_path": None,
+                        "command_results": [],
+                    }
+                ],
+            }
+            self._validation_runs.setdefault(repository_id, {})[finding_id] = blocked_result
+            return dict(blocked_result)
+
+        repo_path = Path(str(local_git_apply["target_repo_path"]))
+        commands = self._build_target_repo_validation_commands(repo_path)
+        command_results = [self._run_validation_command(repo_path, command) for command in commands]
+        status = "success" if all(result["status"] == "passed" for result in command_results) else "failed"
+        checks = [
+            {
+                "name": result["command"],
+                "status": result["status"],
+                "detail": result["summary"],
+            }
+            for result in command_results
+        ]
+        summary = (
+            "Repository validation checks passed against the staged target repository."
+            if status == "success"
+            else "Repository validation surfaced follow-up issues in the staged target repository."
+        )
+        history = list(existing.get("history", []))
+        history.append(
+            {
+                "ran_at": self._current_timestamp(),
+                "execution_mode": "target_repo",
+                "status": status,
+                "target_repo_path": str(repo_path),
+                "command_results": command_results,
+            }
+        )
+        executed_validation = {
+            **existing,
+            "status": status,
+            "summary": summary,
+            "execution_mode": "target_repo",
+            "target_repo_path": str(repo_path),
+            "command_results": command_results,
+            "checks": checks,
+            "history": history,
+        }
+        self._validation_runs.setdefault(repository_id, {})[finding_id] = executed_validation
+        return dict(executed_validation)
 
     def prepare_pr_export(self, repository_id: str, finding_id: str) -> dict[str, object]:
         current_status = self.get_finding_status(repository_id, finding_id)
@@ -732,6 +824,45 @@ class InMemoryRepositoryState:
             check=True,
         )
 
+    def _build_target_repo_validation_commands(self, repo_path: Path) -> list[list[str]]:
+        commands: list[list[str]] = [["git", "diff", "--cached", "--check"]]
+        package_json_path = repo_path / "package.json"
+        if package_json_path.exists():
+            try:
+                package_payload = json.loads(package_json_path.read_text())
+            except json.JSONDecodeError:
+                package_payload = {}
+            scripts = package_payload.get("scripts", {})
+            if isinstance(scripts, dict) and "test" in scripts:
+                commands.append(["npm", "test"])
+
+        if (repo_path / "pyproject.toml").exists() or (repo_path / "pytest.ini").exists():
+            commands.append(["python3", "-m", "pytest", "-q"])
+
+        return commands
+
+    def _run_validation_command(self, repo_path: Path, command: list[str]) -> dict[str, object]:
+        result = subprocess.run(
+            command,
+            cwd=repo_path,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        stdout_excerpt = result.stdout.strip()[:400]
+        stderr_excerpt = result.stderr.strip()[:400]
+        status = "passed" if result.returncode == 0 else "failed"
+        summary = stdout_excerpt or stderr_excerpt or ("Command completed successfully." if status == "passed" else "Command failed.")
+        return {
+            "command": " ".join(command),
+            "status": status,
+            "exit_code": result.returncode,
+            "stdout_excerpt": stdout_excerpt,
+            "stderr_excerpt": stderr_excerpt,
+            "summary": summary,
+        }
+
     def _run_gh(self, *args: str) -> str:
         result = subprocess.run(
             ["gh", *args],
@@ -817,6 +948,11 @@ class FileBackedRepositoryState(InMemoryRepositoryState):
 
     def generate_validation_run(self, repository_id: str, finding_id: str) -> dict[str, object]:
         validation_run = super().generate_validation_run(repository_id, finding_id)
+        self._persist_state()
+        return validation_run
+
+    def execute_validation_run_against_target_repo(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        validation_run = super().execute_validation_run_against_target_repo(repository_id, finding_id)
         self._persist_state()
         return validation_run
 
@@ -949,6 +1085,11 @@ class SQLiteBackedRepositoryState(InMemoryRepositoryState):
 
     def generate_validation_run(self, repository_id: str, finding_id: str) -> dict[str, object]:
         validation_run = super().generate_validation_run(repository_id, finding_id)
+        self._persist_state()
+        return validation_run
+
+    def execute_validation_run_against_target_repo(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        validation_run = super().execute_validation_run_against_target_repo(repository_id, finding_id)
         self._persist_state()
         return validation_run
 

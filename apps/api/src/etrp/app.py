@@ -276,6 +276,20 @@ def create_app(
             "validation_run": validation_run,
         }
 
+    @app.post(f"{settings.api_base_path}/repositories/{{repository_id}}/findings/{{finding_id}}/validation-run/execute")
+    def execute_validation_run_against_target_repo(repository_id: str, finding_id: str) -> dict[str, object]:
+        try:
+            validation_run = state.execute_validation_run_against_target_repo(repository_id, finding_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Finding not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        return {
+            "finding_id": finding_id,
+            "validation_run": validation_run,
+        }
+
     @app.post(f"{settings.api_base_path}/repositories/{{repository_id}}/findings/{{finding_id}}/pr-export")
     def prepare_pr_export(repository_id: str, finding_id: str) -> dict[str, object]:
         try:

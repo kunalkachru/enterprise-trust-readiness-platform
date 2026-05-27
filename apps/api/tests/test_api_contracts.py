@@ -241,11 +241,60 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(validation_payload["finding_id"], "finding_1")
         self.assertEqual(validation_payload["validation_run"]["status"], "success")
         self.assertEqual(validation_payload["validation_run"]["checks"][0]["status"], "passed")
+        self.assertEqual(validation_payload["validation_run"]["execution_mode"], "proposal_review")
 
         ranking_payload = ranking_response.json()
         updated_item = next(item for item in ranking_payload["items"] if item["finding_id"] == "finding_1")
         self.assertEqual(updated_item["validation_run"]["status"], "success")
         self.assertIn("summary", updated_item["validation_run"])
+
+    def test_http_target_repo_validation_endpoint_executes_real_repo_checks(self) -> None:
+        client = TestClient(create_app(state=build_demo_repository_state()))
+
+        client.post(
+            "/api/repositories/repo_demo/findings/finding_1/approve",
+            json={
+                "approver_name": "Kunal Kachru",
+                "approver_email": "kunalkachru23@gmail.com",
+                "note": "Approved for executed validation.",
+            },
+        )
+        client.post("/api/repositories/repo_demo/findings/finding_1/patch-proposal")
+        client.post("/api/repositories/repo_demo/findings/finding_1/validation-run")
+        client.post("/api/repositories/repo_demo/findings/finding_1/pr-export")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_path = Path(temp_dir) / "target-repo"
+            repo_path.mkdir()
+            import subprocess
+
+            subprocess.run(["git", "init"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "config", "user.name", "Codex Tester"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "config", "user.email", "codex@example.com"], cwd=repo_path, check=True, capture_output=True, text=True)
+            source_path = repo_path / "src"
+            source_path.mkdir()
+            (source_path / "auth.ts").write_text("bypassAdminAuth();\n")
+            (source_path / "admin-routes.ts").write_text("export const adminRoutes = [];\n")
+            (repo_path / "package.json").write_text(
+                '{"name":"target-repo","private":true,"scripts":{"test":"node -e \\"console.log(\\\'repo validation ok\\\')\\""}}\n'
+            )
+            subprocess.run(["git", "add", "src/auth.ts", "src/admin-routes.ts", "package.json"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "commit", "-m", "seed repo"], cwd=repo_path, check=True, capture_output=True, text=True)
+            client.post("/api/repositories/repo_demo/findings/finding_1/local-git-apply", json={"target_repo_path": str(repo_path)})
+
+            validation_response = client.post("/api/repositories/repo_demo/findings/finding_1/validation-run/execute")
+            ranking_response = client.get("/api/repositories/repo_demo/ranking?mode=default")
+
+        self.assertEqual(validation_response.status_code, 200)
+        validation_payload = validation_response.json()
+        self.assertEqual(validation_payload["validation_run"]["status"], "success")
+        self.assertEqual(validation_payload["validation_run"]["execution_mode"], "target_repo")
+        self.assertEqual(validation_payload["validation_run"]["command_results"][0]["status"], "passed")
+
+        ranking_payload = ranking_response.json()
+        updated_item = next(item for item in ranking_payload["items"] if item["finding_id"] == "finding_1")
+        self.assertEqual(updated_item["validation_run"]["execution_mode"], "target_repo")
+        self.assertGreaterEqual(len(updated_item["validation_run"]["history"]), 2)
 
     def test_http_pr_export_endpoint_returns_reviewable_export_package(self) -> None:
         client = TestClient(create_app(state=build_demo_repository_state()))
