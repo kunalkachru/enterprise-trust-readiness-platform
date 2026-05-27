@@ -14,6 +14,7 @@ import {
   applyLocalGitExport,
   approveFinding,
   createGithubPullRequest,
+  executeTargetRepoValidation,
   fetchRepositories,
   generatePatchProposal,
   generateValidationRun,
@@ -62,6 +63,10 @@ export async function loadDashboardPage(root: HTMLElement, runtime: DashboardRun
       },
       async (findingId) => {
         await generateValidationRun(currentRuntime.baseUrl, currentRuntime.repositoryId, findingId);
+        await refreshDashboard();
+      },
+      async (findingId) => {
+        await executeTargetRepoValidation(currentRuntime.baseUrl, currentRuntime.repositoryId, findingId);
         await refreshDashboard();
       },
       async (findingId) => {
@@ -274,6 +279,7 @@ function bindDashboardControls(
   ) => Promise<void>,
   onGeneratePatch: (findingId: string) => Promise<void>,
   onRunValidation: (findingId: string) => Promise<void>,
+  onExecuteTargetRepoValidation: (findingId: string) => Promise<void>,
   onPreparePrExport: (findingId: string) => Promise<void>,
   onApplyLocalGit: (findingId: string) => Promise<void>,
   onPushRemoteGit: (findingId: string) => Promise<void>,
@@ -371,6 +377,18 @@ function bindDashboardControls(
       }
 
       void onRunValidation(findingId);
+    });
+  }
+
+  for (const executedValidationControl of root.querySelectorAll<HTMLButtonElement>("[data-execute-target-validation]")) {
+    executedValidationControl.addEventListener("click", () => {
+      const findingId = executedValidationControl.dataset.executeTargetValidation;
+
+      if (findingId === undefined) {
+        return;
+      }
+
+      void onExecuteTargetRepoValidation(findingId);
     });
   }
 

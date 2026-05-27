@@ -162,17 +162,62 @@ const rankingFixture = {
       },
       validation_run: {
         status: "success",
-        summary: "Validation checks passed for the generated patch proposal.",
-        checks: [
+        summary: "Repository validation checks passed against the staged target repository.",
+        execution_mode: "target_repo",
+        target_repo_path: "/tmp/non-repo",
+        command_results: [
           {
-            name: "Original rule re-check",
+            command: "git diff --cached --check",
             status: "passed",
-            detail: "Privileged admin routes now flow through the central SSO gate.",
+            exit_code: 0,
+            stdout_excerpt: "",
+            stderr_excerpt: "",
+            summary: "Command completed successfully.",
           },
           {
-            name: "Patch minimality",
+            command: "npm test",
             status: "passed",
-            detail: "Touched files stay limited to the auth boundary and route entrypoints.",
+            exit_code: 0,
+            stdout_excerpt: "repo validation ok",
+            stderr_excerpt: "",
+            summary: "repo validation ok",
+          },
+        ],
+        checks: [
+          {
+            name: "git diff --cached --check",
+            status: "passed",
+            detail: "Command completed successfully.",
+          },
+          {
+            name: "npm test",
+            status: "passed",
+            detail: "repo validation ok",
+          },
+        ],
+        history: [
+          {
+            ran_at: "2026-05-28T08:00:00Z",
+            execution_mode: "proposal_review",
+            status: "success",
+            target_repo_path: null,
+            command_results: [],
+          },
+          {
+            ran_at: "2026-05-28T08:30:00Z",
+            execution_mode: "target_repo",
+            status: "success",
+            target_repo_path: "/tmp/non-repo",
+            command_results: [
+              {
+                command: "git diff --cached --check",
+                status: "passed",
+                exit_code: 0,
+                stdout_excerpt: "",
+                stderr_excerpt: "",
+                summary: "Command completed successfully.",
+              },
+            ],
           },
         ],
       },
@@ -307,6 +352,10 @@ test("buildDashboardViewModel maps backend payloads into interactive first-page 
   assert.equal(viewModel.selectedFinding.patchProposal.touchedFiles[0], "src/auth.ts");
   assert.equal(viewModel.selectedFinding.validationRun?.status, "success");
   assert.equal(viewModel.selectedFinding.validationRun?.checks[0].status, "passed");
+  assert.equal(viewModel.selectedFinding.validationRun?.executionMode, "target_repo");
+  assert.equal(viewModel.selectedFinding.validationRun?.targetRepoPath, "/tmp/non-repo");
+  assert.equal(viewModel.selectedFinding.validationRun?.commandResults[1]?.command, "npm test");
+  assert.equal(viewModel.selectedFinding.validationRun?.history.length, 2);
   assert.equal(viewModel.selectedFinding.prExport?.status, "prepared");
   assert.match(viewModel.selectedFinding.prExport?.branchName ?? "", /codex\/finding-auth-sso/);
   assert.equal(viewModel.selectedFinding.localGitApply?.status, "blocked");

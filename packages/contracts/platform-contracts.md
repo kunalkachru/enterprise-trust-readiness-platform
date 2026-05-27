@@ -11,6 +11,7 @@ The current dashboard integration consumes:
 - `POST /api/repositories/{repository_id}/findings/{finding_id}/approve`
 - `POST /api/repositories/{repository_id}/findings/{finding_id}/patch-proposal`
 - `POST /api/repositories/{repository_id}/findings/{finding_id}/validation-run`
+- `POST /api/repositories/{repository_id}/findings/{finding_id}/validation-run/execute`
 - `POST /api/repositories/{repository_id}/findings/{finding_id}/pr-export`
 - `POST /api/repositories/{repository_id}/findings/{finding_id}/local-git-apply`
 - `POST /api/repositories/{repository_id}/findings/{finding_id}/remote-git-push`
@@ -29,6 +30,7 @@ What persists today:
 - finding workflow status
 - generated patch proposals
 - generated validation runs
+- executed target-repo validation command results and rerun history
 - generated PR export packages
 - local git apply status
 
@@ -123,7 +125,7 @@ Notes:
 - `approval` is an additive review-only block used by the selected-finding flow to expose explicit approval state and gating checks before any patch generation is unlocked.
 - `approval` is now stateful and durable: approving a finding updates subsequent summary and ranking payloads for that finding and records reviewer identity, approval note, timestamp, and audit history.
 - `patch_proposal` is an additive review block that appears after approval and patch generation, keeping the diff review inside the platform before any export flow.
-- `validation_run` is an additive review block that appears after patch generation and exposes a reviewable validation checkpoint before any broader automation.
+- `validation_run` is an additive review block that now supports both proposal-review validation and executed target-repo validation, including command results and rerun history.
 - `pr_export` is an additive review block that appears after validation and prepares a PR-ready package without creating branches, pushing commits, or opening pull requests.
 - `local_git_apply` is an additive execution-status block that appears after PR export review and records whether the reviewed package was blocked or staged against a real local git repository path.
 - `remote_git_push` is an additive execution-status block that appears after local git apply and records whether the reviewed branch was blocked or pushed to a configured remote, together with PR handoff metadata.
@@ -195,17 +197,62 @@ Notes:
       },
       "validation_run": {
         "status": "success",
-        "summary": "Validation checks passed for the generated patch proposal.",
-        "checks": [
+        "summary": "Repository validation checks passed against the staged target repository.",
+        "execution_mode": "target_repo",
+        "target_repo_path": "/tmp/target-repo",
+        "command_results": [
           {
-            "name": "Original rule re-check",
+            "command": "git diff --cached --check",
             "status": "passed",
-            "detail": "Privileged admin routes now flow through the central SSO gate."
+            "exit_code": 0,
+            "stdout_excerpt": "",
+            "stderr_excerpt": "",
+            "summary": "Command completed successfully."
           },
           {
-            "name": "Patch minimality",
+            "command": "npm test",
             "status": "passed",
-            "detail": "Touched files stay limited to the auth boundary and route entrypoints."
+            "exit_code": 0,
+            "stdout_excerpt": "repo validation ok",
+            "stderr_excerpt": "",
+            "summary": "repo validation ok"
+          }
+        ],
+        "checks": [
+          {
+            "name": "git diff --cached --check",
+            "status": "passed",
+            "detail": "Command completed successfully."
+          },
+          {
+            "name": "npm test",
+            "status": "passed",
+            "detail": "repo validation ok"
+          }
+        ],
+        "history": [
+          {
+            "ran_at": "2026-05-28T08:00:00Z",
+            "execution_mode": "proposal_review",
+            "status": "success",
+            "target_repo_path": null,
+            "command_results": []
+          },
+          {
+            "ran_at": "2026-05-28T08:30:00Z",
+            "execution_mode": "target_repo",
+            "status": "success",
+            "target_repo_path": "/tmp/target-repo",
+            "command_results": [
+              {
+                "command": "git diff --cached --check",
+                "status": "passed",
+                "exit_code": 0,
+                "stdout_excerpt": "",
+                "stderr_excerpt": "",
+                "summary": "Command completed successfully."
+              }
+            ]
           }
         ]
       },
@@ -314,7 +361,11 @@ Notes:
 
 - `status`
 - `summary`
+- `execution_mode`
+- `target_repo_path`
+- `command_results`
 - `checks`
+- `history`
 
 `pr_export` currently contains:
 
@@ -434,7 +485,7 @@ This endpoint generates and returns a reviewable patch proposal for an approved 
 
 `POST /api/repositories/{repository_id}/findings/{finding_id}/validation-run`
 
-This endpoint generates and returns a reviewable validation result for a generated patch proposal in the current in-memory backend.
+This endpoint generates and returns a reviewable proposal-validation result for a generated patch proposal.
 
 ```json
 {
@@ -442,6 +493,9 @@ This endpoint generates and returns a reviewable validation result for a generat
   "validation_run": {
     "status": "success",
     "summary": "Validation checks passed for the generated patch proposal.",
+    "execution_mode": "proposal_review",
+    "target_repo_path": null,
+    "command_results": [],
     "checks": [
       {
         "name": "Original rule re-check",
@@ -452,6 +506,134 @@ This endpoint generates and returns a reviewable validation result for a generat
         "name": "Patch minimality",
         "status": "passed",
         "detail": "Touched files stay limited to the auth boundary and route entrypoints."
+      }
+    ],
+    "history": [
+      {
+        "ran_at": "2026-05-28T08:00:00Z",
+        "execution_mode": "proposal_review",
+        "status": "success",
+        "target_repo_path": null,
+        "command_results": []
+      }
+    ]
+  }
+}
+```
+
+## Executed Validation Endpoint
+
+`POST /api/repositories/{repository_id}/findings/{finding_id}/validation-run/execute`
+
+This endpoint executes bounded validation commands against the staged target repository after local git apply has succeeded. It appends to validation history and returns the latest executed validation result.
+
+The current command strategy is:
+
+- always run `git diff --cached --check`
+- run `npm test` when the target repository has a `package.json` with a `test` script
+- run `python3 -m pytest -q` when the target repository exposes a Python test configuration
+
+Blocked response example:
+
+```json
+{
+  "finding_id": "finding_1",
+  "validation_run": {
+    "status": "blocked",
+    "summary": "Local git apply must succeed before target-repo validation can run.",
+    "execution_mode": "target_repo",
+    "target_repo_path": null,
+    "command_results": [],
+    "checks": [
+      {
+        "name": "Target repository readiness",
+        "status": "blocked",
+        "detail": "Apply the reviewed patch to a real target repository before executing repository validation."
+      }
+    ],
+    "history": [
+      {
+        "ran_at": "2026-05-28T08:00:00Z",
+        "execution_mode": "proposal_review",
+        "status": "success",
+        "target_repo_path": null,
+        "command_results": []
+      },
+      {
+        "ran_at": "2026-05-28T08:30:00Z",
+        "execution_mode": "target_repo",
+        "status": "blocked",
+        "target_repo_path": null,
+        "command_results": []
+      }
+    ]
+  }
+}
+```
+
+Successful response example:
+
+```json
+{
+  "finding_id": "finding_1",
+  "validation_run": {
+    "status": "success",
+    "summary": "Repository validation checks passed against the staged target repository.",
+    "execution_mode": "target_repo",
+    "target_repo_path": "/tmp/target-repo",
+    "command_results": [
+      {
+        "command": "git diff --cached --check",
+        "status": "passed",
+        "exit_code": 0,
+        "stdout_excerpt": "",
+        "stderr_excerpt": "",
+        "summary": "Command completed successfully."
+      },
+      {
+        "command": "npm test",
+        "status": "passed",
+        "exit_code": 0,
+        "stdout_excerpt": "repo validation ok",
+        "stderr_excerpt": "",
+        "summary": "repo validation ok"
+      }
+    ],
+    "checks": [
+      {
+        "name": "git diff --cached --check",
+        "status": "passed",
+        "detail": "Command completed successfully."
+      },
+      {
+        "name": "npm test",
+        "status": "passed",
+        "detail": "repo validation ok"
+      }
+    ],
+    "history": [
+      {
+        "ran_at": "2026-05-28T08:00:00Z",
+        "execution_mode": "proposal_review",
+        "status": "success",
+        "target_repo_path": null,
+        "command_results": []
+      },
+      {
+        "ran_at": "2026-05-28T08:30:00Z",
+        "execution_mode": "target_repo",
+        "status": "success",
+        "target_repo_path": "/tmp/target-repo",
+        "command_results": [
+          {
+            "command": "git diff --cached --check",
+            "status": "passed",
+            "exit_code": 0,
+            "stdout_excerpt": "",
+            "stderr_excerpt": "",
+            "summary": "Command completed successfully."
+          }
+        ]
       }
     ]
   }

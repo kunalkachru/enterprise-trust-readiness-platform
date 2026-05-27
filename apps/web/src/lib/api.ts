@@ -83,6 +83,17 @@ export async function generateValidationRun(
   );
 }
 
+export async function executeTargetRepoValidation(
+  baseUrl: string,
+  repositoryId: string,
+  findingId: string,
+): Promise<void> {
+  await postJson(
+    `${baseUrl}/api/repositories/${repositoryId}/findings/${findingId}/validation-run/execute`,
+    "target repo validation",
+  );
+}
+
 export async function preparePrExport(
   baseUrl: string,
   repositoryId: string,

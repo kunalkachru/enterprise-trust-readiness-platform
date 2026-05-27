@@ -90,10 +90,34 @@ export interface QueueItemViewModel {
   validationRun: {
     status: string;
     summary: string;
+    executionMode: string;
+    targetRepoPath: string | null;
+    commandResults: {
+      command: string;
+      status: string;
+      exitCode: number;
+      stdoutExcerpt: string;
+      stderrExcerpt: string;
+      summary: string;
+    }[];
     checks: {
       name: string;
       status: string;
       detail: string;
+    }[];
+    history: {
+      ranAt: string;
+      executionMode: string;
+      status: string;
+      targetRepoPath: string | null;
+      commandResults: {
+        command: string;
+        status: string;
+        exitCode: number;
+        stdoutExcerpt: string;
+        stderrExcerpt: string;
+        summary: string;
+      }[];
     }[];
   } | null;
   prExport: {
@@ -384,7 +408,31 @@ export function buildDashboardViewModel(
       ? {
           status: validationRun.status,
           summary: validationRun.summary,
+          executionMode: validationRun.execution_mode,
+          targetRepoPath: validationRun.target_repo_path ?? null,
+          commandResults: validationRun.command_results.map((result) => ({
+            command: result.command,
+            status: result.status,
+            exitCode: result.exit_code,
+            stdoutExcerpt: result.stdout_excerpt,
+            stderrExcerpt: result.stderr_excerpt,
+            summary: result.summary,
+          })),
           checks: validationRun.checks,
+          history: validationRun.history.map((entry) => ({
+            ranAt: entry.ran_at,
+            executionMode: entry.execution_mode,
+            status: entry.status,
+            targetRepoPath: entry.target_repo_path ?? null,
+            commandResults: entry.command_results.map((result) => ({
+              command: result.command,
+              status: result.status,
+              exitCode: result.exit_code,
+              stdoutExcerpt: result.stdout_excerpt,
+              stderrExcerpt: result.stderr_excerpt,
+              summary: result.summary,
+            })),
+          })),
         }
       : null;
     const prExport = item.pr_export;

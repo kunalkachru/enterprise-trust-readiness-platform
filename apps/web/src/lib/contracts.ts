@@ -88,10 +88,34 @@ export interface RankedFindingPayload {
   validation_run?: {
     status: string;
     summary: string;
+    execution_mode: string;
+    target_repo_path: string | null;
+    command_results: {
+      command: string;
+      status: string;
+      exit_code: number;
+      stdout_excerpt: string;
+      stderr_excerpt: string;
+      summary: string;
+    }[];
     checks: {
       name: string;
       status: string;
       detail: string;
+    }[];
+    history: {
+      ran_at: string;
+      execution_mode: string;
+      status: string;
+      target_repo_path: string | null;
+      command_results: {
+        command: string;
+        status: string;
+        exit_code: number;
+        stdout_excerpt: string;
+        stderr_excerpt: string;
+        summary: string;
+      }[];
     }[];
   };
   pr_export?: {

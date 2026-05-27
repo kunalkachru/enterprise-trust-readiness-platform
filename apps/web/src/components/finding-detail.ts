@@ -306,17 +306,60 @@ export function renderValidationReview(viewModel: DashboardViewModel["selectedFi
         </button>
       `
     : "";
+  const targetRepoValidationAction = viewModel.localGitApply?.status === "staged"
+    ? `
+        <button
+          type="button"
+          class="approval-button"
+          data-execute-target-validation="${escapeHtml(viewModel.findingId)}"
+        >
+          Run target repo validation
+        </button>
+      `
+    : "";
   const validationContent = viewModel.validationRun === null
     ? `<p class="review-inline-meta">Validation results will appear here after a reviewable patch proposal exists.</p>`
     : `
         <span class="pill pill--impact">${escapeHtml(viewModel.validationRun.status.replaceAll("_", " "))}</span>
         <p>${escapeHtml(viewModel.validationRun.summary)}</p>
+        <dl class="review-metrics review-metrics--stacked">
+          <div>
+            <dt>Execution mode</dt>
+            <dd>${escapeHtml(viewModel.validationRun.executionMode)}</dd>
+          </div>
+          <div>
+            <dt>Target repo path</dt>
+            <dd>${escapeHtml(viewModel.validationRun.targetRepoPath ?? "Not applicable")}</dd>
+          </div>
+        </dl>
         <div class="review-list-block">
           <ul class="review-list">
             ${viewModel.validationRun.checks
               .map(
                 (check) =>
                   `<li><strong>${escapeHtml(check.name)}</strong>: ${escapeHtml(check.status)}. ${escapeHtml(check.detail)}</li>`,
+              )
+              .join("")}
+          </ul>
+        </div>
+        <div class="review-list-block">
+          <p class="eyebrow">Command results</p>
+          <ul class="review-list">
+            ${viewModel.validationRun.commandResults
+              .map(
+                (result) =>
+                  `<li><strong>${escapeHtml(result.command)}</strong>: ${escapeHtml(result.status)}. ${escapeHtml(result.summary)}</li>`,
+              )
+              .join("")}
+          </ul>
+        </div>
+        <div class="review-list-block">
+          <p class="eyebrow">Validation history</p>
+          <ul class="review-list">
+            ${viewModel.validationRun.history
+              .map(
+                (entry) =>
+                  `<li><strong>${escapeHtml(entry.executionMode)}</strong>: ${escapeHtml(entry.status)} at ${escapeHtml(entry.ranAt)}</li>`,
               )
               .join("")}
           </ul>
@@ -334,6 +377,7 @@ export function renderValidationReview(viewModel: DashboardViewModel["selectedFi
       </div>
       <div class="review-card review-card--plan">
         ${validationAction}
+        ${targetRepoValidationAction}
         ${validationContent}
       </div>
     </section>
