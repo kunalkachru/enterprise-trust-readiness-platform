@@ -5,11 +5,17 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath("apps/api/src"))
 
 from etrp.domain.models import Finding, Repository
-from etrp.services.repository_state import FileBackedRepositoryState, InMemoryRepositoryState, build_demo_repository_state
+from etrp.services.repository_state import (
+    FileBackedRepositoryState,
+    InMemoryRepositoryState,
+    SQLiteBackedRepositoryState,
+    build_demo_repository_state,
+)
 
 
 class RepositoryStateTests(unittest.TestCase):
@@ -85,9 +91,19 @@ class RepositoryStateTests(unittest.TestCase):
 
         self.assertEqual(state.get_finding_status("repo_demo", "finding_1"), "planned")
 
-        updated_status = state.approve_finding("repo_demo", "finding_1")
+        updated_status = state.approve_finding(
+            "repo_demo",
+            "finding_1",
+            approver_name="Kunal Kachru",
+            approver_email="kunalkachru23@gmail.com",
+            note="Reviewed for ownership, rollback, and evidence impact.",
+        )
 
-        self.assertEqual(updated_status, "approved")
+        self.assertEqual(updated_status["status"], "approved")
+        self.assertEqual(updated_status["approved_by"]["name"], "Kunal Kachru")
+        self.assertEqual(updated_status["approved_by"]["email"], "kunalkachru23@gmail.com")
+        self.assertIn("ownership", updated_status["note"].lower())
+        self.assertEqual(updated_status["audit_log"][0]["event"], "approved")
         self.assertEqual(state.get_finding_status("repo_demo", "finding_1"), "approved")
 
     def test_in_memory_state_generates_patch_proposal_after_approval(self) -> None:
@@ -288,6 +304,254 @@ class RepositoryStateTests(unittest.TestCase):
                 second_state.get_local_git_apply("repo_demo", "finding_1")["target_repo_path"],
                 str(repo_path),
             )
+
+    def test_in_memory_state_blocks_remote_push_when_no_remote_is_configured(self) -> None:
+        state = build_demo_repository_state()
+        state.approve_finding("repo_demo", "finding_1")
+        state.generate_patch_proposal("repo_demo", "finding_1")
+        state.generate_validation_run("repo_demo", "finding_1")
+        state.prepare_pr_export("repo_demo", "finding_1")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_path = Path(temp_dir) / "target-repo"
+            repo_path.mkdir()
+            self._init_committed_repo(repo_path)
+            state.apply_pr_export_to_target_repo("repo_demo", "finding_1", repo_path)
+
+            push_result = state.push_applied_branch_to_remote("repo_demo", "finding_1")
+
+            self.assertEqual(push_result["status"], "blocked")
+            self.assertIn("no remote named", push_result["summary"].lower())
+            self.assertIn("configure a git remote", push_result["operator_guidance"][0].lower())
+
+    def test_in_memory_state_commits_and_pushes_applied_branch_to_remote(self) -> None:
+        state = build_demo_repository_state()
+        state.approve_finding("repo_demo", "finding_1")
+        state.generate_patch_proposal("repo_demo", "finding_1")
+        state.generate_validation_run("repo_demo", "finding_1")
+        state.prepare_pr_export("repo_demo", "finding_1")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_path = Path(temp_dir) / "target-repo"
+            repo_path.mkdir()
+            self._init_committed_repo(repo_path)
+            remote_path = Path(temp_dir) / "remote.git"
+            subprocess.run(["git", "init", "--bare", str(remote_path)], check=True, capture_output=True, text=True)
+            subprocess.run(["git", "remote", "add", "origin", str(remote_path)], cwd=repo_path, check=True, capture_output=True, text=True)
+            state.apply_pr_export_to_target_repo("repo_demo", "finding_1", repo_path)
+
+            push_result = state.push_applied_branch_to_remote("repo_demo", "finding_1")
+            remote_refs = subprocess.run(
+                ["git", "ls-remote", "--heads", str(remote_path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertEqual(push_result["status"], "pushed")
+            self.assertEqual(push_result["remote_name"], "origin")
+            self.assertEqual(push_result["branch_name"], "codex/finding-auth-sso")
+            self.assertIn("codex/finding-auth-sso", remote_refs.stdout)
+            self.assertIn("pr_title", push_result)
+
+    def test_file_backed_state_persists_remote_push_artifact(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "state-store.json"
+            repo_path = Path(temp_dir) / "target-repo"
+            repo_path.mkdir()
+            self._init_committed_repo(repo_path)
+            remote_path = Path(temp_dir) / "remote.git"
+            subprocess.run(["git", "init", "--bare", str(remote_path)], check=True, capture_output=True, text=True)
+            subprocess.run(["git", "remote", "add", "origin", str(remote_path)], cwd=repo_path, check=True, capture_output=True, text=True)
+
+            first_state = FileBackedRepositoryState.bootstrap_demo(state_path)
+            first_state.approve_finding("repo_demo", "finding_1")
+            first_state.generate_patch_proposal("repo_demo", "finding_1")
+            first_state.generate_validation_run("repo_demo", "finding_1")
+            first_state.prepare_pr_export("repo_demo", "finding_1")
+            first_state.apply_pr_export_to_target_repo("repo_demo", "finding_1", repo_path)
+            first_state.push_applied_branch_to_remote("repo_demo", "finding_1")
+
+            second_state = FileBackedRepositoryState.bootstrap_demo(state_path)
+
+            self.assertEqual(second_state.get_remote_git_push("repo_demo", "finding_1")["status"], "pushed")
+
+    def test_file_backed_state_persists_approval_identity_and_audit_log(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "state-store.json"
+
+            first_state = FileBackedRepositoryState.bootstrap_demo(state_path)
+            first_state.approve_finding(
+                "repo_demo",
+                "finding_1",
+                approver_name="Kunal Kachru",
+                approver_email="kunalkachru23@gmail.com",
+                note="Approved after reviewing evidence and rollback scope.",
+            )
+
+            second_state = FileBackedRepositoryState.bootstrap_demo(state_path)
+            approval_record = second_state.get_approval_record("repo_demo", "finding_1")
+
+            self.assertIsNotNone(approval_record)
+            self.assertEqual(approval_record["approved_by"]["email"], "kunalkachru23@gmail.com")
+            self.assertEqual(approval_record["audit_log"][0]["event"], "approved")
+
+    def test_sqlite_backed_state_persists_generated_review_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "state-store.sqlite3"
+
+            first_state = SQLiteBackedRepositoryState.bootstrap_demo(state_path)
+            first_state.approve_finding("repo_demo", "finding_1")
+            first_state.generate_patch_proposal("repo_demo", "finding_1")
+            first_state.generate_validation_run("repo_demo", "finding_1")
+            first_state.prepare_pr_export("repo_demo", "finding_1")
+
+            second_state = SQLiteBackedRepositoryState.bootstrap_demo(state_path)
+
+            self.assertEqual(second_state.get_finding_status("repo_demo", "finding_1"), "validated")
+            self.assertEqual(second_state.get_patch_proposal("repo_demo", "finding_1")["status"], "generated")
+            self.assertEqual(second_state.get_validation_run("repo_demo", "finding_1")["status"], "success")
+            self.assertEqual(second_state.get_pr_export("repo_demo", "finding_1")["status"], "prepared")
+
+    def test_sqlite_backed_state_persists_remote_and_github_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "state-store.sqlite3"
+
+            first_state = SQLiteBackedRepositoryState.bootstrap_demo(state_path)
+            first_state.approve_finding("repo_demo", "finding_1")
+            first_state.generate_patch_proposal("repo_demo", "finding_1")
+            first_state.generate_validation_run("repo_demo", "finding_1")
+            first_state.prepare_pr_export("repo_demo", "finding_1")
+            first_state._remote_git_pushes.setdefault("repo_demo", {})["finding_1"] = {
+                "status": "pushed",
+                "remote_name": "origin",
+                "remote_url": "https://github.com/example/trust-platform.git",
+                "branch_name": "codex/finding-auth-sso",
+                "pr_title": "Route privileged admin traffic through SSO",
+                "pr_body": "Summary body",
+            }
+            first_state._persist_state()
+            first_state._github_pull_requests.setdefault("repo_demo", {})["finding_1"] = {
+                "status": "opened",
+                "repository_full_name": "example/trust-platform",
+                "branch_name": "codex/finding-auth-sso",
+                "base_branch": "main",
+                "pr_title": "Route privileged admin traffic through SSO",
+                "pr_body": "Summary body",
+                "pr_number": 42,
+                "pr_url": "https://github.com/example/trust-platform/pull/42",
+                "operator_guidance": ["Continue review in GitHub."],
+            }
+            first_state._persist_state()
+
+            second_state = SQLiteBackedRepositoryState.bootstrap_demo(state_path)
+
+            self.assertEqual(second_state.get_remote_git_push("repo_demo", "finding_1")["status"], "pushed")
+            self.assertEqual(second_state.get_github_pull_request("repo_demo", "finding_1")["status"], "opened")
+
+    def test_sqlite_backed_state_persists_approval_identity_and_audit_log(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "state-store.sqlite3"
+
+            first_state = SQLiteBackedRepositoryState.bootstrap_demo(state_path)
+            first_state.approve_finding(
+                "repo_demo",
+                "finding_1",
+                approver_name="Kunal Kachru",
+                approver_email="kunalkachru23@gmail.com",
+                note="Approved after reviewing evidence and rollback scope.",
+            )
+
+            second_state = SQLiteBackedRepositoryState.bootstrap_demo(state_path)
+            approval_record = second_state.get_approval_record("repo_demo", "finding_1")
+
+            self.assertIsNotNone(approval_record)
+            self.assertEqual(approval_record["approved_by"]["name"], "Kunal Kachru")
+            self.assertEqual(approval_record["audit_log"][0]["event"], "approved")
+
+    def test_in_memory_state_blocks_github_pr_creation_for_non_github_remote(self) -> None:
+        state = build_demo_repository_state()
+        state.approve_finding("repo_demo", "finding_1")
+        state.generate_patch_proposal("repo_demo", "finding_1")
+        state.generate_validation_run("repo_demo", "finding_1")
+        state.prepare_pr_export("repo_demo", "finding_1")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_path = Path(temp_dir) / "target-repo"
+            repo_path.mkdir()
+            self._init_committed_repo(repo_path)
+            remote_path = Path(temp_dir) / "remote.git"
+            subprocess.run(["git", "init", "--bare", str(remote_path)], check=True, capture_output=True, text=True)
+            subprocess.run(["git", "remote", "add", "origin", str(remote_path)], cwd=repo_path, check=True, capture_output=True, text=True)
+            state.apply_pr_export_to_target_repo("repo_demo", "finding_1", repo_path)
+            state.push_applied_branch_to_remote("repo_demo", "finding_1")
+
+            pr_result = state.create_github_pull_request("repo_demo", "finding_1")
+
+            self.assertEqual(pr_result["status"], "blocked")
+            self.assertIn("not a github remote", pr_result["summary"].lower())
+
+    def test_in_memory_state_blocks_github_pr_creation_when_gh_auth_is_invalid(self) -> None:
+        state = build_demo_repository_state()
+        state.approve_finding("repo_demo", "finding_1")
+        state.generate_patch_proposal("repo_demo", "finding_1")
+        state.generate_validation_run("repo_demo", "finding_1")
+        state.prepare_pr_export("repo_demo", "finding_1")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_path = Path(temp_dir) / "target-repo"
+            repo_path.mkdir()
+            self._init_committed_repo(repo_path)
+            subprocess.run(["git", "remote", "add", "origin", "https://github.com/example/trust-platform.git"], cwd=repo_path, check=True, capture_output=True, text=True)
+            state.apply_pr_export_to_target_repo("repo_demo", "finding_1", repo_path)
+            state._remote_git_pushes.setdefault("repo_demo", {})["finding_1"] = {
+                "status": "pushed",
+                "remote_name": "origin",
+                "remote_url": "https://github.com/example/trust-platform.git",
+                "branch_name": "codex/finding-auth-sso",
+                "pr_title": "Route privileged admin traffic through SSO",
+                "pr_body": "Summary body",
+            }
+
+            with patch.object(state, "_gh_auth_is_valid", return_value=False):
+                pr_result = state.create_github_pull_request("repo_demo", "finding_1")
+
+            self.assertEqual(pr_result["status"], "blocked")
+            self.assertIn("gh authentication", pr_result["summary"].lower())
+
+    def test_in_memory_state_creates_github_pull_request_when_remote_and_auth_are_ready(self) -> None:
+        state = build_demo_repository_state()
+        state.approve_finding("repo_demo", "finding_1")
+        state.generate_patch_proposal("repo_demo", "finding_1")
+        state.generate_validation_run("repo_demo", "finding_1")
+        state.prepare_pr_export("repo_demo", "finding_1")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_path = Path(temp_dir) / "target-repo"
+            repo_path.mkdir()
+            self._init_committed_repo(repo_path)
+            subprocess.run(["git", "remote", "add", "origin", "https://github.com/example/trust-platform.git"], cwd=repo_path, check=True, capture_output=True, text=True)
+            state.apply_pr_export_to_target_repo("repo_demo", "finding_1", repo_path)
+            state._remote_git_pushes.setdefault("repo_demo", {})["finding_1"] = {
+                "status": "pushed",
+                "remote_name": "origin",
+                "remote_url": "https://github.com/example/trust-platform.git",
+                "branch_name": "codex/finding-auth-sso",
+                "pr_title": "Route privileged admin traffic through SSO",
+                "pr_body": "Summary body",
+            }
+
+            with patch.object(state, "_gh_auth_is_valid", return_value=True), patch.object(
+                state,
+                "_run_gh",
+                return_value='{"number":42,"url":"https://github.com/example/trust-platform/pull/42"}',
+            ):
+                pr_result = state.create_github_pull_request("repo_demo", "finding_1")
+
+            self.assertEqual(pr_result["status"], "opened")
+            self.assertEqual(pr_result["repository_full_name"], "example/trust-platform")
+            self.assertEqual(pr_result["pr_number"], 42)
+            self.assertIn("/pull/42", pr_result["pr_url"])
 
 
 if __name__ == "__main__":

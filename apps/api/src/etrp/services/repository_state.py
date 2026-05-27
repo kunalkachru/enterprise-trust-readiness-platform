@@ -1,7 +1,10 @@
 import json
+import sqlite3
 import subprocess
 from collections.abc import Iterable, Mapping
+from contextlib import closing
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -22,7 +25,17 @@ class RepositoryState(Protocol):
     def get_finding_status(self, repository_id: str, finding_id: str) -> str:
         ...
 
-    def approve_finding(self, repository_id: str, finding_id: str) -> str:
+    def approve_finding(
+        self,
+        repository_id: str,
+        finding_id: str,
+        approver_name: str | None = None,
+        approver_email: str | None = None,
+        note: str | None = None,
+    ) -> dict[str, object]:
+        ...
+
+    def get_approval_record(self, repository_id: str, finding_id: str) -> dict[str, object] | None:
         ...
 
     def generate_patch_proposal(self, repository_id: str, finding_id: str) -> dict[str, object]:
@@ -54,6 +67,18 @@ class RepositoryState(Protocol):
     def get_local_git_apply(self, repository_id: str, finding_id: str) -> dict[str, object] | None:
         ...
 
+    def push_applied_branch_to_remote(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        ...
+
+    def get_remote_git_push(self, repository_id: str, finding_id: str) -> dict[str, object] | None:
+        ...
+
+    def create_github_pull_request(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        ...
+
+    def get_github_pull_request(self, repository_id: str, finding_id: str) -> dict[str, object] | None:
+        ...
+
 
 class InMemoryRepositoryState:
     def __init__(
@@ -71,10 +96,13 @@ class InMemoryRepositoryState:
             repository_id: {finding.id: "planned" for finding in findings}
             for repository_id, findings in self._findings.items()
         }
+        self._approval_records: dict[str, dict[str, dict[str, object]]] = {}
         self._patch_proposals: dict[str, dict[str, dict[str, object]]] = {}
         self._validation_runs: dict[str, dict[str, dict[str, object]]] = {}
         self._pr_exports: dict[str, dict[str, dict[str, object]]] = {}
         self._local_git_applies: dict[str, dict[str, dict[str, object]]] = {}
+        self._remote_git_pushes: dict[str, dict[str, dict[str, object]]] = {}
+        self._github_pull_requests: dict[str, dict[str, dict[str, object]]] = {}
 
     def list_repositories(self) -> list[Repository]:
         return [replace(repository) for repository in self._repositories.values()]
@@ -96,14 +124,46 @@ class InMemoryRepositoryState:
 
         return self._finding_statuses.get(repository_id, {}).get(finding_id, "planned")
 
-    def approve_finding(self, repository_id: str, finding_id: str) -> str:
+    def approve_finding(
+        self,
+        repository_id: str,
+        finding_id: str,
+        approver_name: str | None = None,
+        approver_email: str | None = None,
+        note: str | None = None,
+    ) -> dict[str, object]:
         current_status = self.get_finding_status(repository_id, finding_id)
+        existing_record = self._approval_records.get(repository_id, {}).get(finding_id)
 
         if not can_transition("finding", current_status, "approved"):
-            return current_status
+            if existing_record is not None:
+                return dict(existing_record)
+
+            return self._build_approval_record(
+                repository_id,
+                finding_id,
+                approver_name=approver_name,
+                approver_email=approver_email,
+                note=note,
+            )
 
         self._finding_statuses.setdefault(repository_id, {})[finding_id] = "approved"
-        return "approved"
+        approval_record = self._build_approval_record(
+            repository_id,
+            finding_id,
+            approver_name=approver_name,
+            approver_email=approver_email,
+            note=note,
+        )
+        self._approval_records.setdefault(repository_id, {})[finding_id] = approval_record
+        return dict(approval_record)
+
+    def get_approval_record(self, repository_id: str, finding_id: str) -> dict[str, object] | None:
+        self.get_finding_status(repository_id, finding_id)
+        approval_record = self._approval_records.get(repository_id, {}).get(finding_id)
+        if approval_record is None:
+            return None
+        return dict(approval_record)
 
     def generate_patch_proposal(self, repository_id: str, finding_id: str) -> dict[str, object]:
         current_status = self.get_finding_status(repository_id, finding_id)
@@ -318,6 +378,178 @@ class InMemoryRepositoryState:
             return None
         return dict(apply_result)
 
+    def push_applied_branch_to_remote(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        self.get_finding_status(repository_id, finding_id)
+        local_apply = self.get_local_git_apply(repository_id, finding_id)
+        pr_export = self.get_pr_export(repository_id, finding_id)
+        if local_apply is None or pr_export is None:
+            raise ValueError("Finding is not ready for remote git push")
+
+        if local_apply.get("status") != "staged":
+            blocked_result = {
+                "status": "blocked",
+                "summary": "Local git apply must succeed before remote push can continue.",
+                "remote_name": "origin",
+                "branch_name": pr_export["branch_name"],
+                "pr_title": pr_export["pr_title"],
+                "pr_body": pr_export["pr_body"],
+                "operator_guidance": [
+                    "Apply and stage the reviewed branch locally before attempting any remote push.",
+                ],
+            }
+            self._remote_git_pushes.setdefault(repository_id, {})[finding_id] = blocked_result
+            return dict(blocked_result)
+
+        repo_path = Path(str(local_apply["target_repo_path"]))
+        remote_name = "origin"
+        remote_lookup = subprocess.run(
+            ["git", "remote", "get-url", remote_name],
+            cwd=repo_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if remote_lookup.returncode != 0:
+            blocked_result = {
+                "status": "blocked",
+                "summary": f"Target repository has no remote named {remote_name} configured.",
+                "remote_name": remote_name,
+                "branch_name": pr_export["branch_name"],
+                "pr_title": pr_export["pr_title"],
+                "pr_body": pr_export["pr_body"],
+                "operator_guidance": [
+                    "Configure a git remote before attempting to push this reviewed branch.",
+                ],
+            }
+            self._remote_git_pushes.setdefault(repository_id, {})[finding_id] = blocked_result
+            return dict(blocked_result)
+
+        commit_message = (
+            f"{pr_export['pr_title']}\n\n"
+            "Built iteratively with OpenAI Codex as part of the hackathon workflow requirement."
+        )
+        self._run_git(repo_path, "commit", "-m", commit_message)
+        self._run_git(repo_path, "push", "-u", remote_name, str(pr_export["branch_name"]))
+        commit_sha = self._run_git(repo_path, "rev-parse", "HEAD").stdout.strip()
+        push_result = {
+            "status": "pushed",
+            "summary": "The reviewed branch has been committed locally and pushed to the configured remote.",
+            "remote_name": remote_name,
+            "remote_url": remote_lookup.stdout.strip(),
+            "branch_name": pr_export["branch_name"],
+            "commit_sha": commit_sha,
+            "pr_title": pr_export["pr_title"],
+            "pr_body": pr_export["pr_body"],
+            "operator_guidance": [
+                "Open a pull request from the pushed branch to the default base branch when review is ready.",
+            ],
+        }
+        self._remote_git_pushes.setdefault(repository_id, {})[finding_id] = push_result
+        return dict(push_result)
+
+    def get_remote_git_push(self, repository_id: str, finding_id: str) -> dict[str, object] | None:
+        self.get_finding_status(repository_id, finding_id)
+        push_result = self._remote_git_pushes.get(repository_id, {}).get(finding_id)
+        if push_result is None:
+            return None
+        return dict(push_result)
+
+    def create_github_pull_request(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        self.get_finding_status(repository_id, finding_id)
+        push_result = self.get_remote_git_push(repository_id, finding_id)
+        if push_result is None:
+            raise ValueError("Finding is not ready for GitHub pull request creation")
+
+        if push_result.get("status") != "pushed":
+            blocked_result = {
+                "status": "blocked",
+                "summary": "Remote git push must succeed before GitHub PR creation can continue.",
+                "repository_full_name": "",
+                "branch_name": push_result.get("branch_name", ""),
+                "pr_title": push_result.get("pr_title", ""),
+                "pr_body": push_result.get("pr_body", ""),
+                "operator_guidance": [
+                    "Push the reviewed branch to a configured remote before creating a GitHub pull request.",
+                ],
+            }
+            self._github_pull_requests.setdefault(repository_id, {})[finding_id] = blocked_result
+            return dict(blocked_result)
+
+        remote_url = str(push_result.get("remote_url", ""))
+        repository_full_name = self._parse_github_repository_full_name(remote_url)
+        if repository_full_name is None:
+            blocked_result = {
+                "status": "blocked",
+                "summary": "The configured remote is not a GitHub remote, so GitHub PR creation cannot proceed.",
+                "repository_full_name": "",
+                "branch_name": push_result["branch_name"],
+                "pr_title": push_result["pr_title"],
+                "pr_body": push_result["pr_body"],
+                "operator_guidance": [
+                    "Use a GitHub-backed remote if you want the platform to open a GitHub pull request automatically.",
+                ],
+            }
+            self._github_pull_requests.setdefault(repository_id, {})[finding_id] = blocked_result
+            return dict(blocked_result)
+
+        if not self._gh_auth_is_valid():
+            blocked_result = {
+                "status": "blocked",
+                "summary": "GitHub PR creation is blocked because gh authentication is not valid.",
+                "repository_full_name": repository_full_name,
+                "branch_name": push_result["branch_name"],
+                "pr_title": push_result["pr_title"],
+                "pr_body": push_result["pr_body"],
+                "operator_guidance": [
+                    "Re-authenticate gh before asking the platform to create a GitHub pull request.",
+                ],
+            }
+            self._github_pull_requests.setdefault(repository_id, {})[finding_id] = blocked_result
+            return dict(blocked_result)
+
+        branch_name = str(push_result["branch_name"])
+        base_branch = self.get_repository(repository_id).default_branch
+        pr_output = self._run_gh(
+            "pr",
+            "create",
+            "--repo",
+            repository_full_name,
+            "--base",
+            base_branch,
+            "--head",
+            branch_name,
+            "--title",
+            str(push_result["pr_title"]),
+            "--body",
+            str(push_result["pr_body"]),
+            "--json",
+            "number,url",
+        )
+        payload = json.loads(pr_output)
+        pr_result = {
+            "status": "opened",
+            "summary": "A GitHub pull request has been opened from the pushed review branch.",
+            "repository_full_name": repository_full_name,
+            "branch_name": branch_name,
+            "base_branch": base_branch,
+            "pr_title": push_result["pr_title"],
+            "pr_body": push_result["pr_body"],
+            "pr_number": int(payload["number"]),
+            "pr_url": str(payload["url"]),
+            "operator_guidance": [
+                "Continue review and discussion on the created GitHub pull request.",
+            ],
+        }
+        self._github_pull_requests.setdefault(repository_id, {})[finding_id] = pr_result
+        return dict(pr_result)
+
+    def get_github_pull_request(self, repository_id: str, finding_id: str) -> dict[str, object] | None:
+        self.get_finding_status(repository_id, finding_id)
+        pr_result = self._github_pull_requests.get(repository_id, {}).get(finding_id)
+        if pr_result is None:
+            return None
+        return dict(pr_result)
+
     def _is_git_repository(self, repo_path: Path) -> bool:
         try:
             result = self._run_git(repo_path, "rev-parse", "--is-inside-work-tree")
@@ -443,6 +675,54 @@ class InMemoryRepositoryState:
             "staged_files": [],
         }
 
+    def _build_approval_record(
+        self,
+        repository_id: str,
+        finding_id: str,
+        *,
+        approver_name: str | None,
+        approver_email: str | None,
+        note: str | None,
+    ) -> dict[str, object]:
+        finding = next(
+            (item for item in self._findings.get(repository_id, []) if item.id == finding_id),
+            None,
+        )
+        if finding is None:
+            raise KeyError(finding_id)
+
+        approved_at = self._current_timestamp()
+        normalized_name = (approver_name or "Recorded reviewer").strip()
+        normalized_email = (approver_email or "").strip()
+        normalized_note = (note or "").strip()
+        return {
+            "status": "approved",
+            "summary": f"{finding.title} has been approved for the next patch-generation review step.",
+            "required_checks": [
+                "Approval recorded",
+                "Patch generation remains a separate follow-on step",
+            ],
+            "ready_for_patch_generation": True,
+            "approved_by": {
+                "name": normalized_name,
+                "email": normalized_email,
+            },
+            "approved_at": approved_at,
+            "note": normalized_note,
+            "audit_log": [
+                {
+                    "event": "approved",
+                    "at": approved_at,
+                    "actor_name": normalized_name,
+                    "actor_email": normalized_email,
+                    "note": normalized_note,
+                }
+            ],
+        }
+
+    def _current_timestamp(self) -> str:
+        return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
     def _run_git(self, repo_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["git", *args],
@@ -451,6 +731,42 @@ class InMemoryRepositoryState:
             text=True,
             check=True,
         )
+
+    def _run_gh(self, *args: str) -> str:
+        result = subprocess.run(
+            ["gh", *args],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout.strip()
+
+    def _gh_auth_is_valid(self) -> bool:
+        auth_status = subprocess.run(
+            ["gh", "auth", "status"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return auth_status.returncode == 0
+
+    def _parse_github_repository_full_name(self, remote_url: str) -> str | None:
+        normalized = remote_url.strip()
+        if normalized.startswith("https://github.com/"):
+            path = normalized.removeprefix("https://github.com/")
+        elif normalized.startswith("git@github.com:"):
+            path = normalized.removeprefix("git@github.com:")
+        else:
+            return None
+
+        if path.endswith(".git"):
+            path = path[:-4]
+
+        parts = [part for part in path.split("/") if part]
+        if len(parts) != 2:
+            return None
+
+        return f"{parts[0]}/{parts[1]}"
 
 
 class FileBackedRepositoryState(InMemoryRepositoryState):
@@ -476,8 +792,21 @@ class FileBackedRepositoryState(InMemoryRepositoryState):
             },
         )
 
-    def approve_finding(self, repository_id: str, finding_id: str) -> str:
-        updated_status = super().approve_finding(repository_id, finding_id)
+    def approve_finding(
+        self,
+        repository_id: str,
+        finding_id: str,
+        approver_name: str | None = None,
+        approver_email: str | None = None,
+        note: str | None = None,
+    ) -> dict[str, object]:
+        updated_status = super().approve_finding(
+            repository_id,
+            finding_id,
+            approver_name=approver_name,
+            approver_email=approver_email,
+            note=note,
+        )
         self._persist_state()
         return updated_status
 
@@ -506,6 +835,16 @@ class FileBackedRepositoryState(InMemoryRepositoryState):
         self._persist_state()
         return apply_result
 
+    def push_applied_branch_to_remote(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        push_result = super().push_applied_branch_to_remote(repository_id, finding_id)
+        self._persist_state()
+        return push_result
+
+    def create_github_pull_request(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        pr_result = super().create_github_pull_request(repository_id, finding_id)
+        self._persist_state()
+        return pr_result
+
     def _load_persisted_state(self) -> None:
         if not self._state_path.exists():
             return
@@ -514,6 +853,10 @@ class FileBackedRepositoryState(InMemoryRepositoryState):
         self._finding_statuses = {
             repository_id: {finding_id: str(status) for finding_id, status in statuses.items()}
             for repository_id, statuses in payload.get("finding_statuses", {}).items()
+        }
+        self._approval_records = {
+            repository_id: {finding_id: dict(record) for finding_id, record in records.items()}
+            for repository_id, records in payload.get("approval_records", {}).items()
         }
         self._patch_proposals = {
             repository_id: {finding_id: dict(proposal) for finding_id, proposal in proposals.items()}
@@ -531,17 +874,311 @@ class FileBackedRepositoryState(InMemoryRepositoryState):
             repository_id: {finding_id: dict(apply_result) for finding_id, apply_result in applies.items()}
             for repository_id, applies in payload.get("local_git_applies", {}).items()
         }
+        self._remote_git_pushes = {
+            repository_id: {finding_id: dict(push_result) for finding_id, push_result in pushes.items()}
+            for repository_id, pushes in payload.get("remote_git_pushes", {}).items()
+        }
+        self._github_pull_requests = {
+            repository_id: {finding_id: dict(pr_result) for finding_id, pr_result in prs.items()}
+            for repository_id, prs in payload.get("github_pull_requests", {}).items()
+        }
 
     def _persist_state(self) -> None:
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "finding_statuses": self._finding_statuses,
+            "approval_records": self._approval_records,
             "patch_proposals": self._patch_proposals,
             "validation_runs": self._validation_runs,
             "pr_exports": self._pr_exports,
             "local_git_applies": self._local_git_applies,
+            "remote_git_pushes": self._remote_git_pushes,
+            "github_pull_requests": self._github_pull_requests,
         }
         self._state_path.write_text(json.dumps(payload, indent=2, sort_keys=True))
+
+
+class SQLiteBackedRepositoryState(InMemoryRepositoryState):
+    def __init__(
+        self,
+        state_path: Path,
+        repositories: Iterable[Repository] | None = None,
+        findings_by_repository: Mapping[str, Iterable[Finding]] | None = None,
+    ) -> None:
+        self._state_path = Path(state_path)
+        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+        self._initialize_database()
+        super().__init__(repositories=repositories, findings_by_repository=findings_by_repository)
+        self._persist_seed_data()
+        self._load_persisted_state()
+
+    @classmethod
+    def bootstrap_demo(cls, state_path: Path) -> "SQLiteBackedRepositoryState":
+        demo_state = build_demo_repository_state()
+        return cls(
+            state_path=state_path,
+            repositories=demo_state.list_repositories(),
+            findings_by_repository={
+                repository.id: demo_state.get_findings(repository.id)
+                for repository in demo_state.list_repositories()
+            },
+        )
+
+    def approve_finding(
+        self,
+        repository_id: str,
+        finding_id: str,
+        approver_name: str | None = None,
+        approver_email: str | None = None,
+        note: str | None = None,
+    ) -> dict[str, object]:
+        updated_status = super().approve_finding(
+            repository_id,
+            finding_id,
+            approver_name=approver_name,
+            approver_email=approver_email,
+            note=note,
+        )
+        self._persist_state()
+        return updated_status
+
+    def generate_patch_proposal(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        proposal = super().generate_patch_proposal(repository_id, finding_id)
+        self._persist_state()
+        return proposal
+
+    def generate_validation_run(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        validation_run = super().generate_validation_run(repository_id, finding_id)
+        self._persist_state()
+        return validation_run
+
+    def prepare_pr_export(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        export_package = super().prepare_pr_export(repository_id, finding_id)
+        self._persist_state()
+        return export_package
+
+    def apply_pr_export_to_target_repo(
+        self,
+        repository_id: str,
+        finding_id: str,
+        target_repo_path: Path,
+    ) -> dict[str, object]:
+        apply_result = super().apply_pr_export_to_target_repo(repository_id, finding_id, target_repo_path)
+        self._persist_state()
+        return apply_result
+
+    def push_applied_branch_to_remote(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        push_result = super().push_applied_branch_to_remote(repository_id, finding_id)
+        self._persist_state()
+        return push_result
+
+    def create_github_pull_request(self, repository_id: str, finding_id: str) -> dict[str, object]:
+        pr_result = super().create_github_pull_request(repository_id, finding_id)
+        self._persist_state()
+        return pr_result
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self._state_path)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def _initialize_database(self) -> None:
+        with closing(self._connect()) as connection:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS repositories (
+                    repository_id TEXT PRIMARY KEY,
+                    payload TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS findings (
+                    repository_id TEXT NOT NULL,
+                    finding_id TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    PRIMARY KEY (repository_id, finding_id)
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS finding_statuses (
+                    repository_id TEXT NOT NULL,
+                    finding_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    PRIMARY KEY (repository_id, finding_id)
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS artifacts (
+                    artifact_kind TEXT NOT NULL,
+                    repository_id TEXT NOT NULL,
+                    finding_id TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    PRIMARY KEY (artifact_kind, repository_id, finding_id)
+                )
+                """
+            )
+            connection.commit()
+
+    def _persist_seed_data(self) -> None:
+        with closing(self._connect()) as connection:
+            for repository in self._repositories.values():
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO repositories (repository_id, payload)
+                    VALUES (?, ?)
+                    """,
+                    (
+                        repository.id,
+                        json.dumps(
+                            {
+                                "id": repository.id,
+                                "name": repository.name,
+                                "source": repository.source,
+                                "default_branch": repository.default_branch,
+                            },
+                            sort_keys=True,
+                        ),
+                    ),
+                )
+
+            for repository_id, findings in self._findings.items():
+                for finding in findings:
+                    connection.execute(
+                        """
+                        INSERT OR IGNORE INTO findings (repository_id, finding_id, payload)
+                        VALUES (?, ?, ?)
+                        """,
+                        (
+                            repository_id,
+                            finding.id,
+                            json.dumps(
+                                {
+                                    "id": finding.id,
+                                    "repository_id": finding.repository_id,
+                                    "title": finding.title,
+                                    "severity": finding.severity,
+                                    "control_ids": list(finding.control_ids),
+                                    "estimated_effort": finding.estimated_effort,
+                                    "business_impact": finding.business_impact,
+                                },
+                                sort_keys=True,
+                            ),
+                        ),
+                    )
+                    connection.execute(
+                        """
+                        INSERT OR IGNORE INTO finding_statuses (repository_id, finding_id, status)
+                        VALUES (?, ?, ?)
+                        """,
+                        (repository_id, finding.id, "planned"),
+                    )
+            connection.commit()
+
+    def _load_persisted_state(self) -> None:
+        with closing(self._connect()) as connection:
+            repositories = connection.execute(
+                "SELECT payload FROM repositories ORDER BY repository_id"
+            ).fetchall()
+            findings = connection.execute(
+                "SELECT repository_id, payload FROM findings ORDER BY repository_id, finding_id"
+            ).fetchall()
+            statuses = connection.execute(
+                "SELECT repository_id, finding_id, status FROM finding_statuses"
+            ).fetchall()
+            artifacts = connection.execute(
+                "SELECT artifact_kind, repository_id, finding_id, payload FROM artifacts"
+            ).fetchall()
+
+        if repositories:
+            self._repositories = {}
+            for row in repositories:
+                payload = json.loads(str(row["payload"]))
+                repository = Repository(**payload)
+                self._repositories[repository.id] = repository
+
+        if findings:
+            self._findings = {}
+            for row in findings:
+                payload = json.loads(str(row["payload"]))
+                finding = Finding(**payload)
+                self._findings.setdefault(str(row["repository_id"]), []).append(finding)
+
+        self._finding_statuses = {
+            repository_id: {finding.id: "planned" for finding in finding_items}
+            for repository_id, finding_items in self._findings.items()
+        }
+        for row in statuses:
+            self._finding_statuses.setdefault(str(row["repository_id"]), {})[str(row["finding_id"])] = str(row["status"])
+
+        self._approval_records = {}
+        self._patch_proposals = {}
+        self._validation_runs = {}
+        self._pr_exports = {}
+        self._local_git_applies = {}
+        self._remote_git_pushes = {}
+        self._github_pull_requests = {}
+
+        artifact_targets = {
+            "approval_record": self._approval_records,
+            "patch_proposal": self._patch_proposals,
+            "validation_run": self._validation_runs,
+            "pr_export": self._pr_exports,
+            "local_git_apply": self._local_git_applies,
+            "remote_git_push": self._remote_git_pushes,
+            "github_pull_request": self._github_pull_requests,
+        }
+        for row in artifacts:
+            target = artifact_targets.get(str(row["artifact_kind"]))
+            if target is None:
+                continue
+            target.setdefault(str(row["repository_id"]), {})[str(row["finding_id"])] = json.loads(str(row["payload"]))
+
+    def _persist_state(self) -> None:
+        with closing(self._connect()) as connection:
+            connection.execute("DELETE FROM finding_statuses")
+            connection.execute("DELETE FROM artifacts")
+
+            for repository_id, statuses in self._finding_statuses.items():
+                for finding_id, status in statuses.items():
+                    connection.execute(
+                        """
+                        INSERT INTO finding_statuses (repository_id, finding_id, status)
+                        VALUES (?, ?, ?)
+                        """,
+                        (repository_id, finding_id, status),
+                    )
+
+            artifacts = (
+                ("approval_record", self._approval_records),
+                ("patch_proposal", self._patch_proposals),
+                ("validation_run", self._validation_runs),
+                ("pr_export", self._pr_exports),
+                ("local_git_apply", self._local_git_applies),
+                ("remote_git_push", self._remote_git_pushes),
+                ("github_pull_request", self._github_pull_requests),
+            )
+            for artifact_kind, artifact_map in artifacts:
+                for repository_id, findings in artifact_map.items():
+                    for finding_id, payload in findings.items():
+                        connection.execute(
+                            """
+                            INSERT INTO artifacts (artifact_kind, repository_id, finding_id, payload)
+                            VALUES (?, ?, ?, ?)
+                            """,
+                            (
+                                artifact_kind,
+                                repository_id,
+                                finding_id,
+                                json.dumps(payload, sort_keys=True),
+                            ),
+                        )
+            connection.commit()
 
 
 def build_demo_repository_state() -> RepositoryState:

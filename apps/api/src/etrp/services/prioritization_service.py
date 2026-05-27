@@ -7,9 +7,11 @@ class PrioritizationService:
         findings: list[Finding],
         mode: PriorityMode,
         approval_statuses: dict[str, str] | None = None,
+        approval_records: dict[str, dict[str, object]] | None = None,
     ) -> list[dict[str, object]]:
         ranked: list[dict[str, object]] = []
         approval_statuses = approval_statuses or {}
+        approval_records = approval_records or {}
 
         for finding in findings:
             if mode == PriorityMode.BANDWIDTH_FIRST:
@@ -37,6 +39,7 @@ class PrioritizationService:
                     "approval": self._build_approval(
                         finding,
                         approval_statuses.get(finding.id, "planned"),
+                        approval_records.get(finding.id),
                     ),
                     "remediation_summary": self._build_remediation_summary(finding),
                 }
@@ -112,7 +115,12 @@ class PrioritizationService:
             },
         }
 
-    def _build_approval(self, finding: Finding, workflow_status: str) -> dict[str, object]:
+    def _build_approval(
+        self,
+        finding: Finding,
+        workflow_status: str,
+        approval_record: dict[str, object] | None = None,
+    ) -> dict[str, object]:
         if workflow_status in {
             "approved",
             "patch_generated",
@@ -122,15 +130,21 @@ class PrioritizationService:
             "manual_review",
         }:
             return {
-                "status": "approved",
-                "summary": (
+                "status": str(approval_record.get("status", "approved")) if approval_record else "approved",
+                "summary": str(approval_record.get("summary")) if approval_record else (
                     f"{finding.title} has been approved for the next patch-generation review step."
                 ),
-                "required_checks": [
+                "required_checks": list(approval_record.get("required_checks", [])) if approval_record else [
                     "Approval recorded",
                     "Patch generation remains a separate follow-on step",
                 ],
-                "ready_for_patch_generation": True,
+                "ready_for_patch_generation": bool(
+                    approval_record.get("ready_for_patch_generation", True)
+                ) if approval_record else True,
+                "approved_by": approval_record.get("approved_by") if approval_record else None,
+                "approved_at": approval_record.get("approved_at") if approval_record else None,
+                "note": str(approval_record.get("note", "")) if approval_record else "",
+                "audit_log": list(approval_record.get("audit_log", [])) if approval_record else [],
             }
 
         return {
@@ -144,4 +158,8 @@ class PrioritizationService:
                 "Evidence update expectations captured",
             ],
             "ready_for_patch_generation": False,
+            "approved_by": None,
+            "approved_at": None,
+            "note": "",
+            "audit_log": [],
         }

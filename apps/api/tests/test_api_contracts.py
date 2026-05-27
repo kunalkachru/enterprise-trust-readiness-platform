@@ -122,6 +122,10 @@ class ApiContractTests(unittest.TestCase):
                             "Evidence update expectations captured",
                         ],
                         "ready_for_patch_generation": False,
+                        "approved_by": None,
+                        "approved_at": None,
+                        "note": "",
+                        "audit_log": [],
                     },
                 }
             ],
@@ -140,6 +144,7 @@ class ApiContractTests(unittest.TestCase):
         )
         self.assertEqual(ranking_payload["items"][0]["approval"]["status"], "awaiting_approval")
         self.assertEqual(len(ranking_payload["items"][0]["approval"]["required_checks"]), 3)
+        self.assertIsNone(ranking_payload["items"][0]["approval"]["approved_by"])
         self.assertIn("rank_reason", ranking_payload["items"][0])
 
     def test_http_endpoints_expose_summary_ranking_and_readiness(self) -> None:
@@ -179,7 +184,14 @@ class ApiContractTests(unittest.TestCase):
     def test_http_approval_endpoint_updates_finding_review_state(self) -> None:
         client = TestClient(create_app(state=build_demo_repository_state()))
 
-        approval_response = client.post("/api/repositories/repo_demo/findings/finding_1/approve")
+        approval_response = client.post(
+            "/api/repositories/repo_demo/findings/finding_1/approve",
+            json={
+                "approver_name": "Kunal Kachru",
+                "approver_email": "kunalkachru23@gmail.com",
+                "note": "Reviewed for ownership, rollback, and evidence impact.",
+            },
+        )
         ranking_response = client.get("/api/repositories/repo_demo/ranking?mode=default")
 
         self.assertEqual(approval_response.status_code, 200)
@@ -187,11 +199,15 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(approval_payload["finding_id"], "finding_1")
         self.assertEqual(approval_payload["approval"]["status"], "approved")
         self.assertTrue(approval_payload["approval"]["ready_for_patch_generation"])
+        self.assertEqual(approval_payload["approval"]["approved_by"]["email"], "kunalkachru23@gmail.com")
+        self.assertIn("ownership", approval_payload["approval"]["note"].lower())
+        self.assertEqual(approval_payload["approval"]["audit_log"][0]["event"], "approved")
 
         ranking_payload = ranking_response.json()
         updated_item = next(item for item in ranking_payload["items"] if item["finding_id"] == "finding_1")
         self.assertEqual(updated_item["approval"]["status"], "approved")
         self.assertTrue(updated_item["approval"]["ready_for_patch_generation"])
+        self.assertEqual(updated_item["approval"]["approved_by"]["name"], "Kunal Kachru")
 
     def test_http_patch_proposal_endpoint_returns_reviewable_diff_after_approval(self) -> None:
         client = TestClient(create_app(state=build_demo_repository_state()))
@@ -347,13 +363,136 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(apply_payload["local_git_apply"]["status"], "blocked")
         self.assertIn("uncommitted changes", apply_payload["local_git_apply"]["summary"].lower())
 
+    def test_http_remote_push_endpoint_returns_blocked_status_without_remote(self) -> None:
+        client = TestClient(create_app(state=build_demo_repository_state()))
+
+        client.post("/api/repositories/repo_demo/findings/finding_1/approve")
+        client.post("/api/repositories/repo_demo/findings/finding_1/patch-proposal")
+        client.post("/api/repositories/repo_demo/findings/finding_1/validation-run")
+        client.post("/api/repositories/repo_demo/findings/finding_1/pr-export")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_path = Path(temp_dir) / "target-repo"
+            repo_path.mkdir()
+            import subprocess
+
+            subprocess.run(["git", "init"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "config", "user.name", "Codex Tester"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "config", "user.email", "codex@example.com"], cwd=repo_path, check=True, capture_output=True, text=True)
+            source_path = repo_path / "src"
+            source_path.mkdir()
+            (source_path / "auth.ts").write_text("bypassAdminAuth();\n")
+            (source_path / "admin-routes.ts").write_text("export const adminRoutes = [];\n")
+            subprocess.run(["git", "add", "src/auth.ts", "src/admin-routes.ts"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "commit", "-m", "seed repo"], cwd=repo_path, check=True, capture_output=True, text=True)
+            client.post(
+                "/api/repositories/repo_demo/findings/finding_1/local-git-apply",
+                json={"target_repo_path": str(repo_path)},
+            )
+
+            push_response = client.post(
+                "/api/repositories/repo_demo/findings/finding_1/remote-git-push",
+            )
+
+        self.assertEqual(push_response.status_code, 200)
+        push_payload = push_response.json()
+        self.assertEqual(push_payload["remote_git_push"]["status"], "blocked")
+        self.assertIn("no remote named", push_payload["remote_git_push"]["summary"].lower())
+
+    def test_http_remote_push_endpoint_commits_and_pushes_to_configured_remote(self) -> None:
+        client = TestClient(create_app(state=build_demo_repository_state()))
+
+        client.post("/api/repositories/repo_demo/findings/finding_1/approve")
+        client.post("/api/repositories/repo_demo/findings/finding_1/patch-proposal")
+        client.post("/api/repositories/repo_demo/findings/finding_1/validation-run")
+        client.post("/api/repositories/repo_demo/findings/finding_1/pr-export")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_path = Path(temp_dir) / "target-repo"
+            repo_path.mkdir()
+            remote_path = Path(temp_dir) / "remote.git"
+            import subprocess
+
+            subprocess.run(["git", "init"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "config", "user.name", "Codex Tester"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "config", "user.email", "codex@example.com"], cwd=repo_path, check=True, capture_output=True, text=True)
+            source_path = repo_path / "src"
+            source_path.mkdir()
+            (source_path / "auth.ts").write_text("bypassAdminAuth();\n")
+            (source_path / "admin-routes.ts").write_text("export const adminRoutes = [];\n")
+            subprocess.run(["git", "add", "src/auth.ts", "src/admin-routes.ts"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "commit", "-m", "seed repo"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "init", "--bare", str(remote_path)], check=True, capture_output=True, text=True)
+            subprocess.run(["git", "remote", "add", "origin", str(remote_path)], cwd=repo_path, check=True, capture_output=True, text=True)
+            client.post(
+                "/api/repositories/repo_demo/findings/finding_1/local-git-apply",
+                json={"target_repo_path": str(repo_path)},
+            )
+
+            push_response = client.post(
+                "/api/repositories/repo_demo/findings/finding_1/remote-git-push",
+            )
+            ranking_response = client.get("/api/repositories/repo_demo/ranking?mode=default")
+
+            self.assertEqual(push_response.status_code, 200)
+            push_payload = push_response.json()
+            self.assertEqual(push_payload["remote_git_push"]["status"], "pushed")
+            self.assertEqual(push_payload["remote_git_push"]["remote_name"], "origin")
+            self.assertIn("pr_title", push_payload["remote_git_push"])
+
+            ranking_payload = ranking_response.json()
+            updated_item = next(item for item in ranking_payload["items"] if item["finding_id"] == "finding_1")
+            self.assertEqual(updated_item["remote_git_push"]["status"], "pushed")
+
+    def test_http_github_pr_endpoint_returns_blocked_status_for_non_github_remote(self) -> None:
+        client = TestClient(create_app(state=build_demo_repository_state()))
+
+        client.post("/api/repositories/repo_demo/findings/finding_1/approve")
+        client.post("/api/repositories/repo_demo/findings/finding_1/patch-proposal")
+        client.post("/api/repositories/repo_demo/findings/finding_1/validation-run")
+        client.post("/api/repositories/repo_demo/findings/finding_1/pr-export")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_path = Path(temp_dir) / "target-repo"
+            repo_path.mkdir()
+            remote_path = Path(temp_dir) / "remote.git"
+            import subprocess
+
+            subprocess.run(["git", "init"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "config", "user.name", "Codex Tester"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "config", "user.email", "codex@example.com"], cwd=repo_path, check=True, capture_output=True, text=True)
+            source_path = repo_path / "src"
+            source_path.mkdir()
+            (source_path / "auth.ts").write_text("bypassAdminAuth();\n")
+            (source_path / "admin-routes.ts").write_text("export const adminRoutes = [];\n")
+            subprocess.run(["git", "add", "src/auth.ts", "src/admin-routes.ts"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "commit", "-m", "seed repo"], cwd=repo_path, check=True, capture_output=True, text=True)
+            subprocess.run(["git", "init", "--bare", str(remote_path)], check=True, capture_output=True, text=True)
+            subprocess.run(["git", "remote", "add", "origin", str(remote_path)], cwd=repo_path, check=True, capture_output=True, text=True)
+            client.post("/api/repositories/repo_demo/findings/finding_1/local-git-apply", json={"target_repo_path": str(repo_path)})
+            client.post("/api/repositories/repo_demo/findings/finding_1/remote-git-push")
+
+            pr_response = client.post("/api/repositories/repo_demo/findings/finding_1/github-pr")
+
+        self.assertEqual(pr_response.status_code, 200)
+        pr_payload = pr_response.json()
+        self.assertEqual(pr_payload["github_pull_request"]["status"], "blocked")
+        self.assertIn("not a github remote", pr_payload["github_pull_request"]["summary"].lower())
+
     def test_default_app_state_persists_review_flow_across_app_reloads(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             state_path = Path(temp_dir) / "state-store.json"
             settings = Settings(state_store_path=state_path)
 
             first_client = TestClient(create_app(settings=settings))
-            first_client.post("/api/repositories/repo_demo/findings/finding_1/approve")
+            first_client.post(
+                "/api/repositories/repo_demo/findings/finding_1/approve",
+                json={
+                    "approver_name": "Kunal Kachru",
+                    "approver_email": "kunalkachru23@gmail.com",
+                    "note": "Approved after reviewing evidence and rollback scope.",
+                },
+            )
             first_client.post("/api/repositories/repo_demo/findings/finding_1/patch-proposal")
             first_client.post("/api/repositories/repo_demo/findings/finding_1/validation-run")
             first_client.post("/api/repositories/repo_demo/findings/finding_1/pr-export")
@@ -382,6 +521,8 @@ class ApiContractTests(unittest.TestCase):
             ranking_payload = ranking_response.json()
             updated_item = next(item for item in ranking_payload["items"] if item["finding_id"] == "finding_1")
             self.assertEqual(updated_item["approval"]["status"], "approved")
+            self.assertEqual(updated_item["approval"]["approved_by"]["email"], "kunalkachru23@gmail.com")
+            self.assertEqual(updated_item["approval"]["audit_log"][0]["event"], "approved")
             self.assertEqual(updated_item["patch_proposal"]["status"], "generated")
             self.assertEqual(updated_item["validation_run"]["status"], "success")
             self.assertEqual(updated_item["pr_export"]["status"], "prepared")

@@ -11,11 +11,22 @@ from .api import (
 )
 from .services.prioritization_service import PrioritizationService
 from .services.readiness_service import ReadinessService
-from .services.repository_state import FileBackedRepositoryState, RepositoryState, build_demo_repository_state
+from .services.repository_state import (
+    FileBackedRepositoryState,
+    RepositoryState,
+    SQLiteBackedRepositoryState,
+    build_demo_repository_state,
+)
 
 
 class LocalGitApplyRequest(BaseModel):
     target_repo_path: str
+
+
+class ApprovalRequest(BaseModel):
+    approver_name: str | None = None
+    approver_email: str | None = None
+    note: str | None = None
 
 
 def build_app_metadata(settings: Settings) -> dict[str, str]:
@@ -33,7 +44,11 @@ def create_app(
     readiness_service: ReadinessService | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
-    state = state or FileBackedRepositoryState.bootstrap_demo(settings.state_store_path)
+    if state is None:
+        if settings.persistence_backend == "file":
+            state = FileBackedRepositoryState.bootstrap_demo(settings.state_store_path)
+        else:
+            state = SQLiteBackedRepositoryState.bootstrap_demo(settings.state_store_path)
     prioritization_service = prioritization_service or PrioritizationService()
     readiness_service = readiness_service or ReadinessService()
 
@@ -46,16 +61,38 @@ def create_app(
             validation_run = state.get_validation_run(repository_id, str(item["finding_id"]))
             pr_export = state.get_pr_export(repository_id, str(item["finding_id"]))
             local_git_apply = state.get_local_git_apply(repository_id, str(item["finding_id"]))
+            remote_git_push = state.get_remote_git_push(repository_id, str(item["finding_id"]))
+            github_pull_request = state.get_github_pull_request(repository_id, str(item["finding_id"]))
             if patch_proposal is None:
                 if validation_run is None:
                     if pr_export is None:
                         if local_git_apply is None:
-                            enriched_items.append(item)
+                            if remote_git_push is None:
+                                if github_pull_request is None:
+                                    enriched_items.append(item)
+                                else:
+                                    enriched_items.append({
+                                        **item,
+                                        "github_pull_request": github_pull_request,
+                                    })
+                            else:
+                                enriched_item = {
+                                    **item,
+                                    "remote_git_push": remote_git_push,
+                                }
+                                if github_pull_request is not None:
+                                    enriched_item["github_pull_request"] = github_pull_request
+                                enriched_items.append(enriched_item)
                         else:
-                            enriched_items.append({
+                            enriched_item = {
                                 **item,
                                 "local_git_apply": local_git_apply,
-                            })
+                            }
+                            if remote_git_push is not None:
+                                enriched_item["remote_git_push"] = remote_git_push
+                            if github_pull_request is not None:
+                                enriched_item["github_pull_request"] = github_pull_request
+                            enriched_items.append(enriched_item)
                     else:
                         enriched_item = {
                             **item,
@@ -63,6 +100,10 @@ def create_app(
                         }
                         if local_git_apply is not None:
                             enriched_item["local_git_apply"] = local_git_apply
+                        if remote_git_push is not None:
+                            enriched_item["remote_git_push"] = remote_git_push
+                        if github_pull_request is not None:
+                            enriched_item["github_pull_request"] = github_pull_request
                         enriched_items.append(enriched_item)
                 else:
                     enriched_item = {
@@ -73,6 +114,10 @@ def create_app(
                         enriched_item["pr_export"] = pr_export
                     if local_git_apply is not None:
                         enriched_item["local_git_apply"] = local_git_apply
+                    if remote_git_push is not None:
+                        enriched_item["remote_git_push"] = remote_git_push
+                    if github_pull_request is not None:
+                        enriched_item["github_pull_request"] = github_pull_request
                     enriched_items.append(enriched_item)
                 continue
 
@@ -86,6 +131,10 @@ def create_app(
                 enriched_item["pr_export"] = pr_export
             if local_git_apply is not None:
                 enriched_item["local_git_apply"] = local_git_apply
+            if remote_git_push is not None:
+                enriched_item["remote_git_push"] = remote_git_push
+            if github_pull_request is not None:
+                enriched_item["github_pull_request"] = github_pull_request
 
             enriched_items.append(enriched_item)
 
@@ -108,10 +157,16 @@ def create_app(
             finding.id: state.get_finding_status(repository_id, finding.id)
             for finding in findings
         }
+        approval_records = {
+            finding.id: state.get_approval_record(repository_id, finding.id)
+            for finding in findings
+            if state.get_approval_record(repository_id, finding.id) is not None
+        }
         ranked_items = prioritization_service.rank_findings(
             findings,
             PriorityMode.DEFAULT,
             approval_statuses=approval_statuses,
+            approval_records=approval_records,
         )
         ranked_items = attach_patch_proposals(repository_id, ranked_items)
         return build_repository_summary_payload(
@@ -136,10 +191,16 @@ def create_app(
             finding.id: state.get_finding_status(repository_id, finding.id)
             for finding in findings
         }
+        approval_records = {
+            finding.id: state.get_approval_record(repository_id, finding.id)
+            for finding in findings
+            if state.get_approval_record(repository_id, finding.id) is not None
+        }
         ranked_items = prioritization_service.rank_findings(
             findings,
             priority_mode,
             approval_statuses=approval_statuses,
+            approval_records=approval_records,
         )
         ranked_items = attach_patch_proposals(repository_id, ranked_items)
         return build_ranking_payload(repository_id, priority_mode.value, ranked_items)
@@ -155,10 +216,20 @@ def create_app(
         return build_readiness_payload(readiness)
 
     @app.post(f"{settings.api_base_path}/repositories/{{repository_id}}/findings/{{finding_id}}/approve")
-    def approve_finding(repository_id: str, finding_id: str) -> dict[str, object]:
+    def approve_finding(
+        repository_id: str,
+        finding_id: str,
+        request: ApprovalRequest | None = None,
+    ) -> dict[str, object]:
         try:
             findings = state.get_findings(repository_id)
-            updated_status = state.approve_finding(repository_id, finding_id)
+            approval_record = state.approve_finding(
+                repository_id,
+                finding_id,
+                approver_name=None if request is None else request.approver_name,
+                approver_email=None if request is None else request.approver_email,
+                note=None if request is None else request.note,
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Finding not found") from exc
 
@@ -169,7 +240,8 @@ def create_app(
         ranked_item = prioritization_service.rank_findings(
             [finding],
             PriorityMode.DEFAULT,
-            approval_statuses={finding.id: updated_status},
+            approval_statuses={finding.id: state.get_finding_status(repository_id, finding.id)},
+            approval_records={finding.id: approval_record},
         )[0]
         return {
             "finding_id": finding_id,
@@ -238,6 +310,34 @@ def create_app(
         return {
             "finding_id": finding_id,
             "local_git_apply": local_git_apply,
+        }
+
+    @app.post(f"{settings.api_base_path}/repositories/{{repository_id}}/findings/{{finding_id}}/remote-git-push")
+    def push_applied_branch_to_remote(repository_id: str, finding_id: str) -> dict[str, object]:
+        try:
+            remote_git_push = state.push_applied_branch_to_remote(repository_id, finding_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Finding not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        return {
+            "finding_id": finding_id,
+            "remote_git_push": remote_git_push,
+        }
+
+    @app.post(f"{settings.api_base_path}/repositories/{{repository_id}}/findings/{{finding_id}}/github-pr")
+    def create_github_pull_request(repository_id: str, finding_id: str) -> dict[str, object]:
+        try:
+            github_pull_request = state.create_github_pull_request(repository_id, finding_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Finding not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        return {
+            "finding_id": finding_id,
+            "github_pull_request": github_pull_request,
         }
 
     return app
