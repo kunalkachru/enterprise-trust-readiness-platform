@@ -60,6 +60,19 @@ export interface QueueItemViewModel {
     summary: string;
     requiredChecks: string[];
     readyForPatchGeneration: boolean;
+    approvedBy: {
+      name: string;
+      email: string;
+    } | null;
+    approvedAt: string | null;
+    note: string;
+    auditLog: {
+      event: string;
+      at: string;
+      actorName: string;
+      actorEmail: string;
+      note: string;
+    }[];
   };
   patchProposal: {
     status: string;
@@ -99,6 +112,29 @@ export interface QueueItemViewModel {
     branchStatus: string | null;
     operatorGuidance: string[];
     stagedFiles: string[];
+  } | null;
+  remoteGitPush: {
+    status: string;
+    summary: string;
+    remoteName: string;
+    remoteUrl: string | null;
+    branchName: string;
+    commitSha: string | null;
+    prTitle: string;
+    prBody: string;
+    operatorGuidance: string[];
+  } | null;
+  githubPullRequest: {
+    status: string;
+    summary: string;
+    repositoryFullName: string;
+    branchName: string;
+    baseBranch: string | null;
+    prTitle: string;
+    prBody: string;
+    prNumber: number | null;
+    prUrl: string | null;
+    operatorGuidance: string[];
   } | null;
 }
 
@@ -231,6 +267,29 @@ export interface DashboardViewModel {
       operatorGuidance: string[];
       stagedFiles: string[];
     } | null;
+    remoteGitPush: {
+      status: string;
+      summary: string;
+      remoteName: string;
+      remoteUrl: string | null;
+      branchName: string;
+      commitSha: string | null;
+      prTitle: string;
+      prBody: string;
+      operatorGuidance: string[];
+    } | null;
+    githubPullRequest: {
+      status: string;
+      summary: string;
+      repositoryFullName: string;
+      branchName: string;
+      baseBranch: string | null;
+      prTitle: string;
+      prBody: string;
+      prNumber: number | null;
+      prUrl: string | null;
+      operatorGuidance: string[];
+    } | null;
   };
   nextActions: NextActionViewModel[];
 }
@@ -289,6 +348,21 @@ export function buildDashboardViewModel(
       "Evidence update expectations captured",
     ];
     const readyForPatchGeneration = approval?.ready_for_patch_generation ?? false;
+    const approvedBy = approval?.approved_by
+      ? {
+          name: approval.approved_by.name,
+          email: approval.approved_by.email,
+        }
+      : null;
+    const approvedAt = approval?.approved_at ?? null;
+    const approvalNote = approval?.note ?? "";
+    const auditLog = (approval?.audit_log ?? []).map((event) => ({
+      event: event.event,
+      at: event.at,
+      actorName: event.actor_name,
+      actorEmail: event.actor_email,
+      note: event.note,
+    }));
     const patchProposal = item.patch_proposal;
     const patchProposalViewModel = patchProposal
       ? {
@@ -336,6 +410,35 @@ export function buildDashboardViewModel(
           stagedFiles: localGitApply.staged_files,
         }
       : null;
+    const remoteGitPush = item.remote_git_push;
+    const remoteGitPushViewModel = remoteGitPush
+      ? {
+          status: remoteGitPush.status,
+          summary: remoteGitPush.summary,
+          remoteName: remoteGitPush.remote_name,
+          remoteUrl: remoteGitPush.remote_url ?? null,
+          branchName: remoteGitPush.branch_name,
+          commitSha: remoteGitPush.commit_sha ?? null,
+          prTitle: remoteGitPush.pr_title,
+          prBody: remoteGitPush.pr_body,
+          operatorGuidance: remoteGitPush.operator_guidance ?? [],
+        }
+      : null;
+    const githubPullRequest = item.github_pull_request;
+    const githubPullRequestViewModel = githubPullRequest
+      ? {
+          status: githubPullRequest.status,
+          summary: githubPullRequest.summary,
+          repositoryFullName: githubPullRequest.repository_full_name,
+          branchName: githubPullRequest.branch_name,
+          baseBranch: githubPullRequest.base_branch ?? null,
+          prTitle: githubPullRequest.pr_title,
+          prBody: githubPullRequest.pr_body,
+          prNumber: githubPullRequest.pr_number ?? null,
+          prUrl: githubPullRequest.pr_url ?? null,
+          operatorGuidance: githubPullRequest.operator_guidance ?? [],
+        }
+      : null;
 
     return {
       findingId: item.finding_id,
@@ -371,11 +474,17 @@ export function buildDashboardViewModel(
         summary: approvalSummary,
         requiredChecks,
         readyForPatchGeneration,
+        approvedBy,
+        approvedAt,
+        note: approvalNote,
+        auditLog,
       },
       patchProposal: patchProposalViewModel,
       validationRun: validationRunViewModel,
       prExport: prExportViewModel,
       localGitApply: localGitApplyViewModel,
+      remoteGitPush: remoteGitPushViewModel,
+      githubPullRequest: githubPullRequestViewModel,
     };
   });
 
@@ -450,6 +559,8 @@ export function buildDashboardViewModel(
       validationRun: selectedItem.validationRun,
       prExport: selectedItem.prExport,
       localGitApply: selectedItem.localGitApply,
+      remoteGitPush: selectedItem.remoteGitPush,
+      githubPullRequest: selectedItem.githubPullRequest,
     },
     nextActions: summary.recommended_next_actions.map((action) => ({
       findingId: action.finding_id,
@@ -573,10 +684,16 @@ function buildFallbackSelectedFinding(
         "Evidence update expectations captured",
       ],
       readyForPatchGeneration: false,
+      approvedBy: null,
+      approvedAt: null,
+      note: "",
+      auditLog: [],
     },
     patchProposal: null,
     validationRun: null,
     prExport: null,
     localGitApply: null,
+    remoteGitPush: null,
+    githubPullRequest: null,
   };
 }

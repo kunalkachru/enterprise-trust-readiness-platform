@@ -13,14 +13,16 @@ The current dashboard integration consumes:
 - `POST /api/repositories/{repository_id}/findings/{finding_id}/validation-run`
 - `POST /api/repositories/{repository_id}/findings/{finding_id}/pr-export`
 - `POST /api/repositories/{repository_id}/findings/{finding_id}/local-git-apply`
+- `POST /api/repositories/{repository_id}/findings/{finding_id}/remote-git-push`
+- `POST /api/repositories/{repository_id}/findings/{finding_id}/github-pr`
 
 The frontend runtime defaults to `repo_demo` and `default`, clamps invalid priority modes back to `default`, falls back to the first repository returned by `GET /api/repositories` when a requested repository is unavailable, and accepts an optional `targetRepoPath` query parameter for local git apply review.
 
 ## Durable State Behavior
 
-The backend now defaults to a file-backed demo state store rooted at:
+The backend now defaults to a SQLite-backed demo state store rooted at:
 
-- `apps/api/.data/state-store.json`
+- `apps/api/.data/state-store.sqlite3`
 
 What persists today:
 
@@ -36,7 +38,7 @@ What remains seeded/static today:
 - demo findings
 - readiness computation inputs
 
-The current persistence layer is intentionally small: it preserves the review workflow across app reloads without introducing a database yet.
+The current persistence layer now uses a small embedded database. It preserves the review workflow across app reloads without introducing an external database service yet.
 
 ## Repository List Payload
 
@@ -119,11 +121,13 @@ Notes:
 - `prioritized_queue_preview` items now also include additive review metadata for first-page finding detail and remediation-summary panels.
 - `remediation_summary.plan_detail` is an additive nested block used by the selected-finding remediation panel to render approval-ready detail without widening into execution flows.
 - `approval` is an additive review-only block used by the selected-finding flow to expose explicit approval state and gating checks before any patch generation is unlocked.
-- `approval` is now stateful for the in-memory demo backend: approving a finding updates subsequent summary and ranking payloads for that finding.
+- `approval` is now stateful and durable: approving a finding updates subsequent summary and ranking payloads for that finding and records reviewer identity, approval note, timestamp, and audit history.
 - `patch_proposal` is an additive review block that appears after approval and patch generation, keeping the diff review inside the platform before any export flow.
 - `validation_run` is an additive review block that appears after patch generation and exposes a reviewable validation checkpoint before any broader automation.
 - `pr_export` is an additive review block that appears after validation and prepares a PR-ready package without creating branches, pushing commits, or opening pull requests.
 - `local_git_apply` is an additive execution-status block that appears after PR export review and records whether the reviewed package was blocked or staged against a real local git repository path.
+- `remote_git_push` is an additive execution-status block that appears after local git apply and records whether the reviewed branch was blocked or pushed to a configured remote, together with PR handoff metadata.
+- `github_pull_request` is an additive execution-status block that appears after remote git push and records whether pull request creation was blocked or completed through the GitHub CLI workflow.
 - local git apply now includes Phase 2 hardening: dirty-working-tree blocking, expected-file preflight, patch-content preflight, branch reuse reporting, and operator guidance for next actions.
 
 ## Repository Ranking Payload
@@ -150,14 +154,28 @@ Notes:
         "summary": "Touches 2 SOC 2 controls mapped to enterprise-readiness review for Critical auth gap."
       },
       "approval": {
-        "status": "awaiting_approval",
-        "summary": "Critical auth gap is ready for explicit reviewer approval before any patch generation is unlocked.",
+        "status": "approved",
+        "summary": "Critical auth gap has been approved for the next patch-generation review step.",
         "required_checks": [
-          "Control owner alignment confirmed",
-          "Rollback path documented",
-          "Evidence update expectations captured"
+          "Approval recorded",
+          "Patch generation remains a separate follow-on step"
         ],
-        "ready_for_patch_generation": false
+        "ready_for_patch_generation": true,
+        "approved_by": {
+          "name": "Kunal Kachru",
+          "email": "kunalkachru23@gmail.com"
+        },
+        "approved_at": "2026-05-27T09:30:00Z",
+        "note": "Reviewed for ownership, rollback, and evidence impact.",
+        "audit_log": [
+          {
+            "event": "approved",
+            "at": "2026-05-27T09:30:00Z",
+            "actor_name": "Kunal Kachru",
+            "actor_email": "kunalkachru23@gmail.com",
+            "note": "Reviewed for ownership, rollback, and evidence impact."
+          }
+        ]
       },
       "patch_proposal": {
         "status": "generated",
@@ -211,6 +229,33 @@ Notes:
         ],
         "staged_files": ["src/auth.ts"]
       },
+      "remote_git_push": {
+        "status": "pushed",
+        "summary": "The reviewed branch has been committed locally and pushed to the configured remote.",
+        "remote_name": "origin",
+        "remote_url": "/tmp/remote.git",
+        "branch_name": "codex/finding-auth-sso",
+        "commit_sha": "abc123def456",
+        "pr_title": "Route privileged admin traffic through SSO",
+        "pr_body": "Summary:\n- Route privileged admin traffic through the central SSO gate\n- Preserve audit event coverage\n\nValidation:\n- Original rule re-check passed\n- Patch minimality passed",
+        "operator_guidance": [
+          "Open a pull request from the pushed branch to the default base branch when review is ready."
+        ]
+      },
+      "github_pull_request": {
+        "status": "created",
+        "summary": "A GitHub pull request has been created for the reviewed branch.",
+        "repository_full_name": "kunalkachru/demo-saas-platform",
+        "branch_name": "codex/finding-auth-sso",
+        "base_branch": "main",
+        "pr_title": "Route privileged admin traffic through SSO",
+        "pr_body": "Summary:\n- Route privileged admin traffic through the central SSO gate\n- Preserve audit event coverage\n\nValidation:\n- Original rule re-check passed\n- Patch minimality passed",
+        "pr_number": 42,
+        "pr_url": "https://github.com/kunalkachru/demo-saas-platform/pull/42",
+        "operator_guidance": [
+          "Continue review in GitHub and merge only after the repository-specific checks complete."
+        ]
+      },
       "remediation_summary": {
         "status": "review_required",
         "summary": "Critical auth gap should be reviewed as a bounded remediation plan before any patch generation or execution flow is approved.",
@@ -245,6 +290,10 @@ Notes:
 - `summary`
 - `required_checks`
 - `ready_for_patch_generation`
+- `approved_by`
+- `approved_at`
+- `note`
+- `audit_log`
 
 `approval.status` currently moves between:
 
@@ -286,11 +335,42 @@ Notes:
 - `operator_guidance`
 - `staged_files`
 
+`remote_git_push` currently contains:
+
+- `status`
+- `summary`
+- `remote_name`
+- `remote_url` when push succeeds
+- `branch_name`
+- `commit_sha` when push succeeds
+- `pr_title`
+- `pr_body`
+- `operator_guidance`
+
+`github_pull_request` currently contains:
+
+- `status`
+- `summary`
+- `repository_full_name` when PR creation succeeds
+- `branch_name`
+- `base_branch`
+- `pr_title`
+- `pr_body`
+- `pr_number` when PR creation succeeds
+- `pr_url` when PR creation succeeds
+- `operator_guidance`
+
 ## Approval Endpoint
 
 `POST /api/repositories/{repository_id}/findings/{finding_id}/approve`
 
-This endpoint records approval for the selected finding in the current in-memory backend and returns the updated approval block.
+This endpoint records approval for the selected finding in the durable backend state and returns the updated approval block.
+
+Request body fields:
+
+- `approver_name`
+- `approver_email`
+- `note`
 
 ```json
 {
@@ -302,7 +382,22 @@ This endpoint records approval for the selected finding in the current in-memory
       "Approval recorded",
       "Patch generation remains a separate follow-on step"
     ],
-    "ready_for_patch_generation": true
+    "ready_for_patch_generation": true,
+    "approved_by": {
+      "name": "Kunal Kachru",
+      "email": "kunalkachru23@gmail.com"
+    },
+    "approved_at": "2026-05-27T09:30:00Z",
+    "note": "Reviewed for ownership, rollback, and evidence impact.",
+    "audit_log": [
+      {
+        "event": "approved",
+        "at": "2026-05-27T09:30:00Z",
+        "actor_name": "Kunal Kachru",
+        "actor_email": "kunalkachru23@gmail.com",
+        "note": "Reviewed for ownership, rollback, and evidence impact."
+      }
+    ]
   }
 }
 ```
@@ -438,6 +533,110 @@ Successful response example:
       "Run repository-specific validation in the target repository before opening a PR."
     ],
     "staged_files": ["src/auth.ts"]
+  }
+}
+```
+
+## Remote Git Push Endpoint
+
+`POST /api/repositories/{repository_id}/findings/{finding_id}/remote-git-push`
+
+This endpoint uses the previously staged local branch, creates a commit for the reviewed changes, and pushes that branch to the configured remote. It returns either a blocked status or a pushed status with PR handoff metadata.
+
+Phase 3 currently blocks remote push when:
+
+- local git apply has not succeeded yet
+- the target repository does not have a configured remote named `origin`
+
+Blocked response example:
+
+```json
+{
+  "finding_id": "finding_1",
+  "remote_git_push": {
+    "status": "blocked",
+    "summary": "Target repository has no remote named origin configured.",
+    "remote_name": "origin",
+    "branch_name": "codex/finding-auth-sso",
+    "pr_title": "Route privileged admin traffic through SSO",
+    "pr_body": "Summary:\n- Route privileged admin traffic through the central SSO gate\n- Preserve audit event coverage",
+    "operator_guidance": [
+      "Configure a git remote before attempting to push this reviewed branch."
+    ]
+  }
+}
+```
+
+Successful response example:
+
+```json
+{
+  "finding_id": "finding_1",
+  "remote_git_push": {
+    "status": "pushed",
+    "summary": "The reviewed branch has been committed locally and pushed to the configured remote.",
+    "remote_name": "origin",
+    "remote_url": "/tmp/remote.git",
+    "branch_name": "codex/finding-auth-sso",
+    "commit_sha": "abc123def456",
+    "pr_title": "Route privileged admin traffic through SSO",
+    "pr_body": "Summary:\n- Route privileged admin traffic through the central SSO gate\n- Preserve audit event coverage\n\nValidation:\n- Original rule re-check passed\n- Patch minimality passed",
+    "operator_guidance": [
+      "Open a pull request from the pushed branch to the default base branch when review is ready."
+    ]
+  }
+}
+```
+
+## GitHub Pull Request Endpoint
+
+`POST /api/repositories/{repository_id}/findings/{finding_id}/github-pr`
+
+This endpoint uses the previously pushed reviewed branch and attempts to create a GitHub pull request through the GitHub CLI. It returns either a blocked status or a created status with the PR metadata.
+
+Phase 3 currently blocks GitHub PR creation when:
+
+- remote git push has not succeeded yet
+- the configured remote is not a GitHub remote
+- the local `gh` CLI is not authenticated
+
+Blocked response example:
+
+```json
+{
+  "finding_id": "finding_1",
+  "github_pull_request": {
+    "status": "blocked",
+    "summary": "Configured remote is not a GitHub remote, so PR creation cannot continue.",
+    "branch_name": "codex/finding-auth-sso",
+    "base_branch": "main",
+    "pr_title": "Route privileged admin traffic through SSO",
+    "pr_body": "Summary:\n- Route privileged admin traffic through the central SSO gate\n- Preserve audit event coverage\n\nValidation:\n- Original rule re-check passed\n- Patch minimality passed",
+    "operator_guidance": [
+      "Point origin at a GitHub repository before attempting GitHub PR creation."
+    ]
+  }
+}
+```
+
+Successful response example:
+
+```json
+{
+  "finding_id": "finding_1",
+  "github_pull_request": {
+    "status": "created",
+    "summary": "A GitHub pull request has been created for the reviewed branch.",
+    "repository_full_name": "kunalkachru/demo-saas-platform",
+    "branch_name": "codex/finding-auth-sso",
+    "base_branch": "main",
+    "pr_title": "Route privileged admin traffic through SSO",
+    "pr_body": "Summary:\n- Route privileged admin traffic through the central SSO gate\n- Preserve audit event coverage\n\nValidation:\n- Original rule re-check passed\n- Patch minimality passed",
+    "pr_number": 42,
+    "pr_url": "https://github.com/kunalkachru/demo-saas-platform/pull/42",
+    "operator_guidance": [
+      "Continue review in GitHub and merge only after the repository-specific checks complete."
+    ]
   }
 }
 ```

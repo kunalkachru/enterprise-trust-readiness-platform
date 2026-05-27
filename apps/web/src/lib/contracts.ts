@@ -58,6 +58,19 @@ export interface RankedFindingPayload {
     summary: string;
     required_checks: string[];
     ready_for_patch_generation: boolean;
+    approved_by: {
+      name: string;
+      email: string;
+    } | null;
+    approved_at: string | null;
+    note: string;
+    audit_log: {
+      event: string;
+      at: string;
+      actor_name: string;
+      actor_email: string;
+      note: string;
+    }[];
   };
   patch_proposal?: {
     status: string;
@@ -97,6 +110,29 @@ export interface RankedFindingPayload {
     branch_status?: string;
     operator_guidance?: string[];
     staged_files: string[];
+  };
+  remote_git_push?: {
+    status: string;
+    summary: string;
+    remote_name: string;
+    remote_url?: string;
+    branch_name: string;
+    commit_sha?: string;
+    pr_title: string;
+    pr_body: string;
+    operator_guidance?: string[];
+  };
+  github_pull_request?: {
+    status: string;
+    summary: string;
+    repository_full_name: string;
+    branch_name: string;
+    base_branch?: string;
+    pr_title: string;
+    pr_body: string;
+    pr_number?: number;
+    pr_url?: string;
+    operator_guidance?: string[];
   };
   remediation_summary: {
     status: string;

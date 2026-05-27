@@ -13,9 +13,11 @@ import { renderRuntimeStatus } from "../components/rl-cockpit.ts";
 import {
   applyLocalGitExport,
   approveFinding,
+  createGithubPullRequest,
   fetchRepositories,
   generatePatchProposal,
   generateValidationRun,
+  pushRemoteGitBranch,
   preparePrExport,
   fetchRepositoryRanking,
   fetchRepositoryReadiness,
@@ -50,8 +52,8 @@ export async function loadDashboardPage(root: HTMLElement, runtime: DashboardRun
         selectedFindingId = findingId;
         renderCurrentDashboard();
       },
-      async (findingId) => {
-        await approveFinding(currentRuntime.baseUrl, currentRuntime.repositoryId, findingId);
+      async (findingId, approvalInput) => {
+        await approveFinding(currentRuntime.baseUrl, currentRuntime.repositoryId, findingId, approvalInput);
         await refreshDashboard();
       },
       async (findingId) => {
@@ -73,6 +75,14 @@ export async function loadDashboardPage(root: HTMLElement, runtime: DashboardRun
           findingId,
           currentRuntime.targetRepoPath,
         );
+        await refreshDashboard();
+      },
+      async (findingId) => {
+        await pushRemoteGitBranch(currentRuntime.baseUrl, currentRuntime.repositoryId, findingId);
+        await refreshDashboard();
+      },
+      async (findingId) => {
+        await createGithubPullRequest(currentRuntime.baseUrl, currentRuntime.repositoryId, findingId);
         await refreshDashboard();
       },
     );
@@ -254,11 +264,20 @@ function bindDashboardControls(
   viewModel: ReturnType<typeof buildDashboardViewModel>,
   onChange: (nextRuntime: DashboardRuntime) => void,
   onFindingSelect: (findingId: string) => void,
-  onApproveFinding: (findingId: string) => Promise<void>,
+  onApproveFinding: (
+    findingId: string,
+    approvalInput: {
+      approver_name: string;
+      approver_email: string;
+      note: string;
+    },
+  ) => Promise<void>,
   onGeneratePatch: (findingId: string) => Promise<void>,
   onRunValidation: (findingId: string) => Promise<void>,
   onPreparePrExport: (findingId: string) => Promise<void>,
   onApplyLocalGit: (findingId: string) => Promise<void>,
+  onPushRemoteGit: (findingId: string) => Promise<void>,
+  onCreateGithubPr: (findingId: string) => Promise<void>,
 ): void {
   const repositorySelect = root.querySelector("#repository-select");
 
@@ -316,7 +335,18 @@ function bindDashboardControls(
         return;
       }
 
-      void onApproveFinding(findingId);
+      const approverName =
+        root.querySelector<HTMLInputElement>(`[data-approval-name="${findingId}"]`)?.value.trim() ?? "";
+      const approverEmail =
+        root.querySelector<HTMLInputElement>(`[data-approval-email="${findingId}"]`)?.value.trim() ?? "";
+      const approvalNote =
+        root.querySelector<HTMLTextAreaElement>(`[data-approval-note="${findingId}"]`)?.value.trim() ?? "";
+
+      void onApproveFinding(findingId, {
+        approver_name: approverName,
+        approver_email: approverEmail,
+        note: approvalNote,
+      });
     });
   }
 
@@ -365,6 +395,30 @@ function bindDashboardControls(
       }
 
       void onApplyLocalGit(findingId);
+    });
+  }
+
+  for (const remotePushControl of root.querySelectorAll<HTMLButtonElement>("[data-push-remote-git]")) {
+    remotePushControl.addEventListener("click", () => {
+      const findingId = remotePushControl.dataset.pushRemoteGit;
+
+      if (findingId === undefined) {
+        return;
+      }
+
+      void onPushRemoteGit(findingId);
+    });
+  }
+
+  for (const githubPrControl of root.querySelectorAll<HTMLButtonElement>("[data-create-github-pr]")) {
+    githubPrControl.addEventListener("click", () => {
+      const findingId = githubPrControl.dataset.createGithubPr;
+
+      if (findingId === undefined) {
+        return;
+      }
+
+      void onCreateGithubPr(findingId);
     });
   }
 }

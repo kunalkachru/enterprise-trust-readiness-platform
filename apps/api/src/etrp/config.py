@@ -10,4 +10,5 @@ class Settings:
     dev_host: str = "127.0.0.1"
     dev_port: int = 8000
     dev_reload: bool = True
-    state_store_path: Path = Path("apps/api/.data/state-store.json")
+    persistence_backend: str = "sqlite"
+    state_store_path: Path = Path("apps/api/.data/state-store.sqlite3")

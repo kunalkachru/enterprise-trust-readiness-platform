@@ -44,10 +44,20 @@ export async function fetchRepositoryReadiness(
   );
 }
 
-export async function approveFinding(baseUrl: string, repositoryId: string, findingId: string): Promise<void> {
+export async function approveFinding(
+  baseUrl: string,
+  repositoryId: string,
+  findingId: string,
+  approvalInput: {
+    approver_name: string;
+    approver_email: string;
+    note: string;
+  },
+): Promise<void> {
   await postJson(
     `${baseUrl}/api/repositories/${repositoryId}/findings/${findingId}/approve`,
     "finding approval",
+    approvalInput,
   );
 }
 
@@ -96,6 +106,28 @@ export async function applyLocalGitExport(
     {
       target_repo_path: targetRepoPath,
     },
+  );
+}
+
+export async function pushRemoteGitBranch(
+  baseUrl: string,
+  repositoryId: string,
+  findingId: string,
+): Promise<void> {
+  await postJson(
+    `${baseUrl}/api/repositories/${repositoryId}/findings/${findingId}/remote-git-push`,
+    "remote git push",
+  );
+}
+
+export async function createGithubPullRequest(
+  baseUrl: string,
+  repositoryId: string,
+  findingId: string,
+): Promise<void> {
+  await postJson(
+    `${baseUrl}/api/repositories/${repositoryId}/findings/${findingId}/github-pr`,
+    "github pull request",
   );
 }
 

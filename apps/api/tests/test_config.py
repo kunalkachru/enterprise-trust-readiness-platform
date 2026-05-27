@@ -16,7 +16,8 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.app_name, "Enterprise Trust Readiness Platform API")
         self.assertEqual(settings.environment, "development")
         self.assertEqual(settings.api_base_path, "/api")
-        self.assertEqual(settings.state_store_path, Path("apps/api/.data/state-store.json"))
+        self.assertEqual(settings.persistence_backend, "sqlite")
+        self.assertEqual(settings.state_store_path, Path("apps/api/.data/state-store.sqlite3"))
 
     def test_app_metadata_reflects_settings(self) -> None:
         metadata = build_app_metadata(Settings())

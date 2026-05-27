@@ -97,6 +97,32 @@ export function renderRemediationPlanSummary(viewModel: DashboardViewModel["sele
   const approvalAction = viewModel.approval.readyForPatchGeneration
     ? `<p class="review-inline-meta">Approval has been recorded. Patch generation stays out of scope for this batch.</p>`
     : `
+        <div class="review-form">
+          <label class="control-field">
+            <span>Approver name</span>
+            <input
+              type="text"
+              data-approval-name="${escapeHtml(viewModel.findingId)}"
+              placeholder="Reviewer name"
+            />
+          </label>
+          <label class="control-field">
+            <span>Approver email</span>
+            <input
+              type="email"
+              data-approval-email="${escapeHtml(viewModel.findingId)}"
+              placeholder="reviewer@example.com"
+            />
+          </label>
+          <label class="control-field">
+            <span>Approval note</span>
+            <textarea
+              data-approval-note="${escapeHtml(viewModel.findingId)}"
+              rows="3"
+              placeholder="Why this remediation plan is approved for the next step."
+            ></textarea>
+          </label>
+        </div>
         <button
           type="button"
           class="approval-button"
@@ -154,6 +180,48 @@ export function renderRemediationPlanSummary(viewModel: DashboardViewModel["sele
             .map((check) => `<li>${escapeHtml(check)}</li>`)
             .join("")}
         </ul>
+        ${
+          viewModel.approval.approvedBy === null
+            ? ""
+            : `
+                <dl class="review-metrics review-metrics--stacked">
+                  <div>
+                    <dt>Approved by</dt>
+                    <dd>${escapeHtml(viewModel.approval.approvedBy.name)}</dd>
+                  </div>
+                  <div>
+                    <dt>Approver email</dt>
+                    <dd>${escapeHtml(viewModel.approval.approvedBy.email || "Not provided")}</dd>
+                  </div>
+                  <div>
+                    <dt>Approved at</dt>
+                    <dd>${escapeHtml(viewModel.approval.approvedAt || "Pending")}</dd>
+                  </div>
+                  <div>
+                    <dt>Approval note</dt>
+                    <dd>${escapeHtml(viewModel.approval.note || "No approval note recorded")}</dd>
+                  </div>
+                </dl>
+              `
+        }
+        ${
+          viewModel.approval.auditLog.length === 0
+            ? ""
+            : `
+                <div class="review-list-block">
+                  <p class="eyebrow">Approval audit trail</p>
+                  <ul class="review-list">
+                    ${viewModel.approval.auditLog
+                      .map(
+                        (event) => `
+                          <li>${escapeHtml(event.event)} · ${escapeHtml(event.actorName || "Recorded reviewer")} · ${escapeHtml(event.at)}${event.note ? ` · ${escapeHtml(event.note)}` : ""}</li>
+                        `,
+                      )
+                      .join("")}
+                  </ul>
+                </div>
+              `
+        }
         ${approvalAction}
         <p class="review-inline-meta">${escapeHtml(patchGateCopy)}</p>
       </div>
@@ -367,6 +435,117 @@ export function renderPrExportReview(viewModel: DashboardViewModel["selectedFind
                           <p class="eyebrow">Operator guidance</p>
                           <ul class="review-list">
                             ${viewModel.localGitApply.operatorGuidance.map((note) => `<li>${escapeHtml(note)}</li>`).join("")}
+                          </ul>
+                        </div>
+                      `
+                }
+              `
+        }
+      </div>
+      <div class="review-card review-card--plan">
+        <p class="eyebrow">Remote git push</p>
+        ${
+          viewModel.localGitApply?.status === "staged"
+            ? `
+                <button
+                  type="button"
+                  class="approval-button"
+                  data-push-remote-git="${escapeHtml(viewModel.findingId)}"
+                >
+                  Commit and push reviewed branch
+                </button>
+              `
+            : ""
+        }
+        ${
+          viewModel.remoteGitPush === null
+            ? `<p class="review-inline-meta">Remote push status will appear here after the reviewed branch is staged locally.</p>`
+            : `
+                <span class="pill pill--impact">${escapeHtml(viewModel.remoteGitPush.status.replaceAll("_", " "))}</span>
+                <p>${escapeHtml(viewModel.remoteGitPush.summary)}</p>
+                <p class="review-inline-meta">Remote: ${escapeHtml(viewModel.remoteGitPush.remoteName)}</p>
+                <p class="review-inline-meta">Branch: ${escapeHtml(viewModel.remoteGitPush.branchName)}</p>
+                <p class="review-inline-meta">PR title: ${escapeHtml(viewModel.remoteGitPush.prTitle)}</p>
+                ${
+                  viewModel.remoteGitPush.remoteUrl === null
+                    ? ""
+                    : `<p class="review-inline-meta">Remote URL: ${escapeHtml(viewModel.remoteGitPush.remoteUrl)}</p>`
+                }
+                ${
+                  viewModel.remoteGitPush.commitSha === null
+                    ? ""
+                    : `<p class="review-inline-meta">Commit: ${escapeHtml(viewModel.remoteGitPush.commitSha)}</p>`
+                }
+                <div class="review-code-block">
+                  <p class="eyebrow">PR body handoff</p>
+                  <pre><code>${escapeHtml(viewModel.remoteGitPush.prBody)}</code></pre>
+                </div>
+                ${
+                  viewModel.remoteGitPush.operatorGuidance.length === 0
+                    ? ""
+                    : `
+                        <div class="review-list-block">
+                          <p class="eyebrow">Operator guidance</p>
+                          <ul class="review-list">
+                            ${viewModel.remoteGitPush.operatorGuidance.map((note) => `<li>${escapeHtml(note)}</li>`).join("")}
+                          </ul>
+                        </div>
+                      `
+                }
+              `
+        }
+      </div>
+      <div class="review-card review-card--plan">
+        <p class="eyebrow">GitHub pull request</p>
+        ${
+          viewModel.remoteGitPush?.status === "pushed"
+            ? `
+                <button
+                  type="button"
+                  class="approval-button"
+                  data-create-github-pr="${escapeHtml(viewModel.findingId)}"
+                >
+                  Create GitHub pull request
+                </button>
+              `
+            : ""
+        }
+        ${
+          viewModel.githubPullRequest === null
+            ? `<p class="review-inline-meta">GitHub PR status will appear here after the reviewed branch has been pushed to a GitHub-backed remote.</p>`
+            : `
+                <span class="pill pill--impact">${escapeHtml(viewModel.githubPullRequest.status.replaceAll("_", " "))}</span>
+                <p>${escapeHtml(viewModel.githubPullRequest.summary)}</p>
+                <p class="review-inline-meta">Repository: ${escapeHtml(viewModel.githubPullRequest.repositoryFullName || "Unavailable")}</p>
+                <p class="review-inline-meta">Branch: ${escapeHtml(viewModel.githubPullRequest.branchName)}</p>
+                ${
+                  viewModel.githubPullRequest.baseBranch === null
+                    ? ""
+                    : `<p class="review-inline-meta">Base branch: ${escapeHtml(viewModel.githubPullRequest.baseBranch)}</p>`
+                }
+                <p class="review-inline-meta">PR title: ${escapeHtml(viewModel.githubPullRequest.prTitle)}</p>
+                ${
+                  viewModel.githubPullRequest.prNumber === null
+                    ? ""
+                    : `<p class="review-inline-meta">PR number: ${escapeHtml(viewModel.githubPullRequest.prNumber)}</p>`
+                }
+                ${
+                  viewModel.githubPullRequest.prUrl === null
+                    ? ""
+                    : `<p class="review-inline-meta">PR URL: ${escapeHtml(viewModel.githubPullRequest.prUrl)}</p>`
+                }
+                <div class="review-code-block">
+                  <p class="eyebrow">PR body</p>
+                  <pre><code>${escapeHtml(viewModel.githubPullRequest.prBody)}</code></pre>
+                </div>
+                ${
+                  viewModel.githubPullRequest.operatorGuidance.length === 0
+                    ? ""
+                    : `
+                        <div class="review-list-block">
+                          <p class="eyebrow">Operator guidance</p>
+                          <ul class="review-list">
+                            ${viewModel.githubPullRequest.operatorGuidance.map((note) => `<li>${escapeHtml(note)}</li>`).join("")}
                           </ul>
                         </div>
                       `

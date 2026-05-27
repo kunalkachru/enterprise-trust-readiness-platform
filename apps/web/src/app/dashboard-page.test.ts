@@ -72,14 +72,28 @@ const viewModel = buildDashboardViewModel(
           },
         },
         approval: {
-          status: "awaiting_approval",
-          summary: "The remediation plan is ready for explicit reviewer approval.",
+          status: "approved",
+          summary: "The remediation plan is approved and recorded for the next review step.",
           required_checks: [
-            "Control owner alignment confirmed",
-            "Rollback path documented",
-            "Evidence update expectations captured",
+            "Approval recorded",
+            "Patch generation remains a separate follow-on step",
           ],
-          ready_for_patch_generation: false,
+          ready_for_patch_generation: true,
+          approved_by: {
+            name: "Kunal Kachru",
+            email: "kunalkachru23@gmail.com",
+          },
+          approved_at: "2026-05-27T09:30:00Z",
+          note: "Reviewed for ownership, rollback, and evidence impact.",
+          audit_log: [
+            {
+              event: "approved",
+              at: "2026-05-27T09:30:00Z",
+              actor_name: "Kunal Kachru",
+              actor_email: "kunalkachru23@gmail.com",
+              note: "Reviewed for ownership, rollback, and evidence impact.",
+            },
+          ],
         },
         patch_proposal: {
           status: "generated",
@@ -132,6 +146,30 @@ const viewModel = buildDashboardViewModel(
             "Choose a real git repository path before applying this reviewed export package.",
           ],
           staged_files: [],
+        },
+        remote_git_push: {
+          status: "blocked",
+          summary: "Target repository has no remote named origin configured.",
+          remote_name: "origin",
+          operator_guidance: [
+            "Configure a git remote before attempting to push this reviewed branch.",
+          ],
+          branch_name: "codex/finding-auth-sso",
+          pr_title: "Route privileged admin traffic through SSO",
+          pr_body:
+            "Summary:\n- Route privileged admin traffic through the central SSO gate\n- Preserve audit event coverage",
+        },
+        github_pull_request: {
+          status: "blocked",
+          summary: "The configured remote is not a GitHub remote, so GitHub PR creation cannot proceed.",
+          repository_full_name: "",
+          branch_name: "codex/finding-auth-sso",
+          pr_title: "Route privileged admin traffic through SSO",
+          pr_body:
+            "Summary:\n- Route privileged admin traffic through the central SSO gate\n- Preserve audit event coverage",
+          operator_guidance: [
+            "Use a GitHub-backed remote if you want the platform to open a GitHub pull request automatically.",
+          ],
         },
       },
     ],
@@ -193,14 +231,28 @@ const viewModel = buildDashboardViewModel(
           },
         },
         approval: {
-          status: "awaiting_approval",
-          summary: "The remediation plan is ready for explicit reviewer approval.",
+          status: "approved",
+          summary: "The remediation plan is approved and recorded for the next review step.",
           required_checks: [
-            "Control owner alignment confirmed",
-            "Rollback path documented",
-            "Evidence update expectations captured",
+            "Approval recorded",
+            "Patch generation remains a separate follow-on step",
           ],
-          ready_for_patch_generation: false,
+          ready_for_patch_generation: true,
+          approved_by: {
+            name: "Kunal Kachru",
+            email: "kunalkachru23@gmail.com",
+          },
+          approved_at: "2026-05-27T09:30:00Z",
+          note: "Reviewed for ownership, rollback, and evidence impact.",
+          audit_log: [
+            {
+              event: "approved",
+              at: "2026-05-27T09:30:00Z",
+              actor_name: "Kunal Kachru",
+              actor_email: "kunalkachru23@gmail.com",
+              note: "Reviewed for ownership, rollback, and evidence impact.",
+            },
+          ],
         },
         patch_proposal: {
           status: "generated",
@@ -254,6 +306,30 @@ const viewModel = buildDashboardViewModel(
           ],
           staged_files: [],
         },
+        remote_git_push: {
+          status: "blocked",
+          summary: "Target repository has no remote named origin configured.",
+          remote_name: "origin",
+          operator_guidance: [
+            "Configure a git remote before attempting to push this reviewed branch.",
+          ],
+          branch_name: "codex/finding-auth-sso",
+          pr_title: "Route privileged admin traffic through SSO",
+          pr_body:
+            "Summary:\n- Route privileged admin traffic through the central SSO gate\n- Preserve audit event coverage",
+        },
+        github_pull_request: {
+          status: "blocked",
+          summary: "The configured remote is not a GitHub remote, so GitHub PR creation cannot proceed.",
+          repository_full_name: "",
+          branch_name: "codex/finding-auth-sso",
+          pr_title: "Route privileged admin traffic through SSO",
+          pr_body:
+            "Summary:\n- Route privileged admin traffic through the central SSO gate\n- Preserve audit event coverage",
+          operator_guidance: [
+            "Use a GitHub-backed remote if you want the platform to open a GitHub pull request automatically.",
+          ],
+        },
       },
     ],
   },
@@ -277,14 +353,22 @@ test("renderDashboardDocument includes repository and priority controls plus fra
   assert.match(html, /Selected finding/);
   assert.match(html, /Remediation plan detail/);
   assert.match(html, /Approval checkpoint/);
-  assert.match(html, /awaiting approval/);
-  assert.match(html, /Patch generation remains locked until approval is complete/);
+  assert.match(html, /approved/);
+  assert.match(html, /Approved by/);
+  assert.match(html, /Kunal Kachru/);
+  assert.match(html, /Approval audit trail/);
   assert.match(html, /Target repository path/);
   assert.match(html, /\/tmp\/non-repo/);
   assert.match(html, /not a git repository yet/i);
   assert.match(html, /Choose a real git repository path/i);
-  assert.match(html, /Control owner alignment confirmed/);
-  assert.match(html, /Approve remediation plan/);
+  assert.match(html, /Remote git push/i);
+  assert.match(html, /no remote named origin/i);
+  assert.match(html, /Configure a git remote/i);
+  assert.match(html, /GitHub pull request/i);
+  assert.match(html, /not a GitHub remote/i);
+  assert.match(html, /Use a GitHub-backed remote/i);
+  assert.match(html, /Approval recorded/);
+  assert.doesNotMatch(html, /Approve remediation plan/);
   assert.match(html, /Patch proposal review/);
   assert.match(html, /Unified diff/);
   assert.match(html, /Route privileged admin traffic through SSO/);

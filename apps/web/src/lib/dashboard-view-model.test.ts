@@ -120,14 +120,28 @@ const rankingFixture = {
         },
       },
       approval: {
-        status: "awaiting_approval",
-        summary: "The remediation plan is ready for explicit reviewer approval.",
+        status: "approved",
+        summary: "The remediation plan is approved and recorded for the next review step.",
         required_checks: [
-          "Control owner alignment confirmed",
-          "Rollback path documented",
-          "Evidence update expectations captured",
+          "Approval recorded",
+          "Patch generation remains a separate follow-on step",
         ],
-        ready_for_patch_generation: false,
+        ready_for_patch_generation: true,
+        approved_by: {
+          name: "Kunal Kachru",
+          email: "kunalkachru23@gmail.com",
+        },
+        approved_at: "2026-05-27T09:30:00Z",
+        note: "Reviewed for ownership, rollback, and evidence impact.",
+        audit_log: [
+          {
+            event: "approved",
+            at: "2026-05-27T09:30:00Z",
+            actor_name: "Kunal Kachru",
+            actor_email: "kunalkachru23@gmail.com",
+            note: "Reviewed for ownership, rollback, and evidence impact.",
+          },
+        ],
       },
       patch_proposal: {
         status: "generated",
@@ -177,6 +191,28 @@ const rankingFixture = {
         repo_detected: false,
         staged_files: [],
       },
+      remote_git_push: {
+        status: "blocked",
+        summary: "Target repository has no remote named origin configured.",
+        remote_name: "origin",
+        branch_name: "codex/finding-auth-sso",
+        pr_title: "Route privileged admin traffic through SSO",
+        pr_body: "Summary:\n- Route privileged admin traffic through the central SSO gate",
+        operator_guidance: [
+          "Configure a git remote before attempting to push this reviewed branch.",
+        ],
+      },
+      github_pull_request: {
+        status: "blocked",
+        summary: "The configured remote is not a GitHub remote, so GitHub PR creation cannot proceed.",
+        repository_full_name: "",
+        branch_name: "codex/finding-auth-sso",
+        pr_title: "Route privileged admin traffic through SSO",
+        pr_body: "Summary:\n- Route privileged admin traffic through the central SSO gate",
+        operator_guidance: [
+          "Use a GitHub-backed remote if you want the platform to open a GitHub pull request automatically.",
+        ],
+      },
     },
     {
       finding_id: "finding_logging",
@@ -214,6 +250,10 @@ const rankingFixture = {
           "Evidence owner confirmed",
         ],
         ready_for_patch_generation: false,
+        approved_by: null,
+        approved_at: null,
+        note: "",
+        audit_log: [],
       },
     },
   ],
@@ -256,9 +296,12 @@ test("buildDashboardViewModel maps backend payloads into interactive first-page 
     viewModel.selectedFinding.remediationReview.planDetail.implementationCautions,
     /rollout automation/i,
   );
-  assert.equal(viewModel.selectedFinding.approval.status, "awaiting_approval");
-  assert.equal(viewModel.selectedFinding.approval.requiredChecks.length, 3);
-  assert.equal(viewModel.selectedFinding.approval.readyForPatchGeneration, false);
+  assert.equal(viewModel.selectedFinding.approval.status, "approved");
+  assert.equal(viewModel.selectedFinding.approval.requiredChecks.length, 2);
+  assert.equal(viewModel.selectedFinding.approval.readyForPatchGeneration, true);
+  assert.equal(viewModel.selectedFinding.approval.approvedBy?.email, "kunalkachru23@gmail.com");
+  assert.match(viewModel.selectedFinding.approval.note, /ownership/i);
+  assert.equal(viewModel.selectedFinding.approval.auditLog[0]?.event, "approved");
   assert.equal(viewModel.selectedFinding.patchProposal.status, "generated");
   assert.match(viewModel.selectedFinding.patchProposal.unifiedDiff, /enforceSsoPolicy/);
   assert.equal(viewModel.selectedFinding.patchProposal.touchedFiles[0], "src/auth.ts");
@@ -268,4 +311,7 @@ test("buildDashboardViewModel maps backend payloads into interactive first-page 
   assert.match(viewModel.selectedFinding.prExport?.branchName ?? "", /codex\/finding-auth-sso/);
   assert.equal(viewModel.selectedFinding.localGitApply?.status, "blocked");
   assert.equal(viewModel.selectedFinding.localGitApply?.targetRepoPath, "/tmp/non-repo");
+  assert.equal(viewModel.selectedFinding.remoteGitPush?.status, "blocked");
+  assert.equal(viewModel.selectedFinding.remoteGitPush?.remoteName, "origin");
+  assert.equal(viewModel.selectedFinding.githubPullRequest?.status, "blocked");
 });

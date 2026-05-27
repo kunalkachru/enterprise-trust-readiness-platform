@@ -18,9 +18,9 @@ This project was built iteratively with OpenAI Codex, with the implementation hi
 The repository now contains a working end-to-end review flow between the Python API and the TypeScript frontend:
 
 - FastAPI endpoints for repository list, summary, ranking, and readiness
-- durable file-backed demo repository state for `repo_demo`
+- durable SQLite-backed demo repository state for `repo_demo`
 - frontend dashboard sections for hero readiness, scorecard, top blockers, prioritized queue, and recommended next actions
-- selected-finding review, approval, patch proposal, validation, PR export, and local git apply flows
+- selected-finding review, approval identity/audit trail, patch proposal, validation, PR export, and local git apply flows
 - hardened local git apply safeguards for dirty repos, missing files, patch mismatch, and branch reuse reporting
 - shared contract documentation in `packages/contracts/platform-contracts.md`
 
@@ -46,3 +46,29 @@ http://127.0.0.1:4173/?api=http://127.0.0.1:8000&repo=repo_demo&mode=default
 ```
 
 The frontend reads the backend directly. Invalid `mode` values are normalized to `default` before the ranking request is sent.
+
+## Testing And Release Gate
+
+Use the full release gate before and after each major phase:
+
+```bash
+npm run test:release
+```
+
+This release gate currently verifies:
+
+- backend unit and API contract coverage
+- end-to-end review flow coverage through approval, patch proposal, validation, PR export, local git apply, remote git push, and GitHub PR creation states
+- frontend rendering and runtime coverage
+- frontend production build
+
+Recommended testing cadence:
+
+- after each focused implementation slice: run the smallest relevant backend and frontend tests first
+- after each phase completion: run `npm run test:release`
+- before demos, submissions, or merges: run `npm run test:release` again from a clean working tree
+
+Current boundary:
+
+- the release gate fully exercises the local deterministic product flow
+- live GitHub PR creation is implemented with explicit blocked states and mocked success coverage, but a real end-to-end GitHub mutation still depends on a valid `gh` login and a GitHub-backed remote
