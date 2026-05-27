@@ -1,0 +1,126 @@
+import type {
+  PriorityMode,
+  RepositoryDescriptor,
+  RepositoryRankingPayload,
+  RepositoryReadinessPayload,
+  RepositorySummaryPayload,
+} from "./contracts.ts";
+
+export async function fetchRepositories(baseUrl: string): Promise<RepositoryDescriptor[]> {
+  return fetchJson<RepositoryDescriptor[]>(
+    `${baseUrl}/api/repositories`,
+    "repository list",
+  );
+}
+
+export async function fetchRepositorySummary(
+  baseUrl: string,
+  repositoryId: string,
+): Promise<RepositorySummaryPayload> {
+  return fetchJson<RepositorySummaryPayload>(
+    `${baseUrl}/api/repositories/${repositoryId}/summary`,
+    "repository summary",
+  );
+}
+
+export async function fetchRepositoryRanking(
+  baseUrl: string,
+  repositoryId: string,
+  mode: PriorityMode,
+): Promise<RepositoryRankingPayload> {
+  return fetchJson<RepositoryRankingPayload>(
+    `${baseUrl}/api/repositories/${repositoryId}/ranking?mode=${encodeURIComponent(mode)}`,
+    "repository ranking",
+  );
+}
+
+export async function fetchRepositoryReadiness(
+  baseUrl: string,
+  repositoryId: string,
+): Promise<RepositoryReadinessPayload> {
+  return fetchJson<RepositoryReadinessPayload>(
+    `${baseUrl}/api/repositories/${repositoryId}/readiness`,
+    "repository readiness",
+  );
+}
+
+export async function approveFinding(baseUrl: string, repositoryId: string, findingId: string): Promise<void> {
+  await postJson(
+    `${baseUrl}/api/repositories/${repositoryId}/findings/${findingId}/approve`,
+    "finding approval",
+  );
+}
+
+export async function generatePatchProposal(
+  baseUrl: string,
+  repositoryId: string,
+  findingId: string,
+): Promise<void> {
+  await postJson(
+    `${baseUrl}/api/repositories/${repositoryId}/findings/${findingId}/patch-proposal`,
+    "patch proposal",
+  );
+}
+
+export async function generateValidationRun(
+  baseUrl: string,
+  repositoryId: string,
+  findingId: string,
+): Promise<void> {
+  await postJson(
+    `${baseUrl}/api/repositories/${repositoryId}/findings/${findingId}/validation-run`,
+    "validation run",
+  );
+}
+
+export async function preparePrExport(
+  baseUrl: string,
+  repositoryId: string,
+  findingId: string,
+): Promise<void> {
+  await postJson(
+    `${baseUrl}/api/repositories/${repositoryId}/findings/${findingId}/pr-export`,
+    "PR export",
+  );
+}
+
+export async function applyLocalGitExport(
+  baseUrl: string,
+  repositoryId: string,
+  findingId: string,
+  targetRepoPath: string,
+): Promise<void> {
+  await postJson(
+    `${baseUrl}/api/repositories/${repositoryId}/findings/${findingId}/local-git-apply`,
+    "local git apply",
+    {
+      target_repo_path: targetRepoPath,
+    },
+  );
+}
+
+async function fetchJson<T>(url: string, label: string): Promise<T> {
+  const response = await fetch(url);
+
+  if (!response.ok) {
+    throw new Error(`Failed to load ${label}: ${response.status}`);
+  }
+
+  return (await response.json()) as T;
+}
+
+async function postJson(url: string, label: string, body?: object): Promise<void> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: body === undefined
+      ? undefined
+      : {
+          "Content-Type": "application/json",
+        },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Failed to submit ${label}: ${response.status}`);
+  }
+}

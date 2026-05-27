@@ -1,0 +1,303 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { renderDashboardDocument } from "./dashboard-page.ts";
+import { buildDashboardViewModel } from "../lib/dashboard-view-model.ts";
+
+const repositoriesFixture = [
+  {
+    id: "repo_demo",
+    name: "payments-service",
+    source: "github",
+    default_branch: "main",
+  },
+  {
+    id: "repo_ops",
+    name: "ops-console",
+    source: "github",
+    default_branch: "trunk",
+  },
+];
+
+const viewModel = buildDashboardViewModel(
+  repositoriesFixture,
+  "repo_demo",
+  {
+    repository: repositoriesFixture[0],
+    readiness: {
+      hero_score: 71,
+    },
+    scorecard: {
+      security_posture: 64,
+      control_coverage: 58,
+      backlog_health: 76,
+      evidence_readiness: 67,
+    },
+    top_blockers: [
+      {
+        id: "finding_auth",
+        title: "Privileged admin routes bypass SSO",
+        severity: 10,
+        business_impact: 9,
+        estimated_effort: 4,
+      },
+    ],
+    prioritized_queue_preview: [
+      {
+        finding_id: "finding_auth",
+        title: "Privileged admin routes bypass SSO",
+        score: 61,
+        severity: 10,
+        business_impact: 9,
+        estimated_effort: 4,
+        control_count: 3,
+        rank_reason: "Blocks multiple controls and is cheap to remediate.",
+        control_context: {
+          framework: "SOC 2",
+          control_ids: ["soc2.cc6", "soc2.cc7", "soc2.cc8"],
+          summary: "Touches three SOC 2 engineering controls tied to identity and auditability.",
+        },
+        remediation_summary: {
+          status: "review_required",
+          summary: "Review the auth remediation plan before approving patch generation.",
+          expected_outcome: "Reduce identity-related trust exposure before enterprise review.",
+          review_notes: "Confirm rollback expectations, owner coverage, and evidence updates before approval.",
+          plan_detail: {
+            objective: "Move privileged admin entry points back behind the primary SSO boundary.",
+            affected_control_context: "Impacts SOC 2 access control and audit-evidence review for privileged actions.",
+            scope_boundaries: "Keep the approval slice limited to admin routes, auth policy hooks, and evidence logging.",
+            expected_outcome: "Reduce identity-related trust exposure before enterprise review.",
+            approval_notes: "Confirm rollback owners, evidence updates, and reviewer sign-off assumptions.",
+            implementation_cautions: "Do not expand into directory migration, rollout automation, or PR generation.",
+          },
+        },
+        approval: {
+          status: "awaiting_approval",
+          summary: "The remediation plan is ready for explicit reviewer approval.",
+          required_checks: [
+            "Control owner alignment confirmed",
+            "Rollback path documented",
+            "Evidence update expectations captured",
+          ],
+          ready_for_patch_generation: false,
+        },
+        patch_proposal: {
+          status: "generated",
+          summary: "A reviewable patch proposal is ready for inspection.",
+          unified_diff:
+            "diff --git a/src/auth.ts b/src/auth.ts\n--- a/src/auth.ts\n+++ b/src/auth.ts\n@@\n- bypassAdminAuth();\n+ enforceSsoPolicy();",
+          explanation: "Routes privileged admin traffic back through the central SSO gate.",
+          touched_files: ["src/auth.ts", "src/admin-routes.ts"],
+          risk_notes: [
+            "Verify legacy support tooling still receives the expected auth context.",
+            "Confirm audit events still emit for admin access.",
+          ],
+          export_metadata: {
+            format: "unified_diff",
+            target_branch: "main",
+            pr_title: "Route privileged admin traffic through SSO",
+          },
+        },
+        validation_run: {
+          status: "success",
+          summary: "Validation checks passed for the generated patch proposal.",
+          checks: [
+            {
+              name: "Original rule re-check",
+              status: "passed",
+              detail: "Privileged admin routes now flow through the central SSO gate.",
+            },
+            {
+              name: "Patch minimality",
+              status: "passed",
+              detail: "Touched files stay limited to the auth boundary and route entrypoints.",
+            },
+          ],
+        },
+        pr_export: {
+          status: "prepared",
+          branch_name: "codex/finding-auth-sso",
+          pr_title: "Route privileged admin traffic through SSO",
+          pr_body:
+            "Summary:\n- Route privileged admin traffic through the central SSO gate\n- Preserve audit event coverage\n\nValidation:\n- Original rule re-check passed\n- Patch minimality passed",
+          unified_diff:
+            "diff --git a/src/auth.ts b/src/auth.ts\n--- a/src/auth.ts\n+++ b/src/auth.ts\n@@\n- bypassAdminAuth();\n+ enforceSsoPolicy();",
+        },
+        local_git_apply: {
+          status: "blocked",
+          summary: "Target path is not a git repository yet.",
+          target_repo_path: "/tmp/non-repo",
+          repo_detected: false,
+          operator_guidance: [
+            "Choose a real git repository path before applying this reviewed export package.",
+          ],
+          staged_files: [],
+        },
+      },
+    ],
+    recommended_next_actions: [
+      {
+        finding_id: "finding_auth",
+        action: "Review remediation plan",
+        projected_score_lift: 5,
+      },
+    ],
+  },
+  {
+    repository_id: "repo_demo",
+    hero_score: 71,
+    scorecard: {
+      security_posture: 64,
+      control_coverage: 58,
+      backlog_health: 76,
+      evidence_readiness: 67,
+    },
+    framework_views: [
+      {
+        framework: "SOC 2",
+        readiness_score: 58,
+        focus_area: "Engineering controls",
+      },
+    ],
+  },
+  {
+    repository_id: "repo_demo",
+    mode: "deal_first",
+    items: [
+      {
+        finding_id: "finding_auth",
+        title: "Privileged admin routes bypass SSO",
+        score: 61,
+        severity: 10,
+        business_impact: 9,
+        estimated_effort: 4,
+        control_count: 3,
+        rank_reason: "Blocks multiple controls and is cheap to remediate.",
+        control_context: {
+          framework: "SOC 2",
+          control_ids: ["soc2.cc6", "soc2.cc7", "soc2.cc8"],
+          summary: "Touches three SOC 2 engineering controls tied to identity and auditability.",
+        },
+        remediation_summary: {
+          status: "review_required",
+          summary: "Review the auth remediation plan before approving patch generation.",
+          expected_outcome: "Reduce identity-related trust exposure before enterprise review.",
+          review_notes: "Confirm rollback expectations, owner coverage, and evidence updates before approval.",
+          plan_detail: {
+            objective: "Move privileged admin entry points back behind the primary SSO boundary.",
+            affected_control_context: "Impacts SOC 2 access control and audit-evidence review for privileged actions.",
+            scope_boundaries: "Keep the approval slice limited to admin routes, auth policy hooks, and evidence logging.",
+            expected_outcome: "Reduce identity-related trust exposure before enterprise review.",
+            approval_notes: "Confirm rollback owners, evidence updates, and reviewer sign-off assumptions.",
+            implementation_cautions: "Do not expand into directory migration, rollout automation, or PR generation.",
+          },
+        },
+        approval: {
+          status: "awaiting_approval",
+          summary: "The remediation plan is ready for explicit reviewer approval.",
+          required_checks: [
+            "Control owner alignment confirmed",
+            "Rollback path documented",
+            "Evidence update expectations captured",
+          ],
+          ready_for_patch_generation: false,
+        },
+        patch_proposal: {
+          status: "generated",
+          summary: "A reviewable patch proposal is ready for inspection.",
+          unified_diff:
+            "diff --git a/src/auth.ts b/src/auth.ts\n--- a/src/auth.ts\n+++ b/src/auth.ts\n@@\n- bypassAdminAuth();\n+ enforceSsoPolicy();",
+          explanation: "Routes privileged admin traffic back through the central SSO gate.",
+          touched_files: ["src/auth.ts", "src/admin-routes.ts"],
+          risk_notes: [
+            "Verify legacy support tooling still receives the expected auth context.",
+            "Confirm audit events still emit for admin access.",
+          ],
+          export_metadata: {
+            format: "unified_diff",
+            target_branch: "main",
+            pr_title: "Route privileged admin traffic through SSO",
+          },
+        },
+        validation_run: {
+          status: "success",
+          summary: "Validation checks passed for the generated patch proposal.",
+          checks: [
+            {
+              name: "Original rule re-check",
+              status: "passed",
+              detail: "Privileged admin routes now flow through the central SSO gate.",
+            },
+            {
+              name: "Patch minimality",
+              status: "passed",
+              detail: "Touched files stay limited to the auth boundary and route entrypoints.",
+            },
+          ],
+        },
+        pr_export: {
+          status: "prepared",
+          branch_name: "codex/finding-auth-sso",
+          pr_title: "Route privileged admin traffic through SSO",
+          pr_body:
+            "Summary:\n- Route privileged admin traffic through the central SSO gate\n- Preserve audit event coverage\n\nValidation:\n- Original rule re-check passed\n- Patch minimality passed",
+          unified_diff:
+            "diff --git a/src/auth.ts b/src/auth.ts\n--- a/src/auth.ts\n+++ b/src/auth.ts\n@@\n- bypassAdminAuth();\n+ enforceSsoPolicy();",
+        },
+        local_git_apply: {
+          status: "blocked",
+          summary: "Target path is not a git repository yet.",
+          target_repo_path: "/tmp/non-repo",
+          repo_detected: false,
+          operator_guidance: [
+            "Choose a real git repository path before applying this reviewed export package.",
+          ],
+          staged_files: [],
+        },
+      },
+    ],
+  },
+);
+
+test("renderDashboardDocument includes repository and priority controls plus framework detail", () => {
+  const html = renderDashboardDocument(viewModel, {
+    baseUrl: "http://127.0.0.1:8000",
+    repositoryId: "repo_demo",
+    mode: "deal_first",
+    targetRepoPath: "/tmp/non-repo",
+  });
+
+  assert.match(html, /<select[^>]+id="repository-select"/);
+  assert.match(html, /ops-console/);
+  assert.match(html, /name="priority-mode"/);
+  assert.match(html, /Framework readiness/);
+  assert.match(html, /Engineering controls/);
+  assert.match(html, /data-selected-mode="deal_first"/);
+  assert.match(html, /finding-selector/);
+  assert.match(html, /Selected finding/);
+  assert.match(html, /Remediation plan detail/);
+  assert.match(html, /Approval checkpoint/);
+  assert.match(html, /awaiting approval/);
+  assert.match(html, /Patch generation remains locked until approval is complete/);
+  assert.match(html, /Target repository path/);
+  assert.match(html, /\/tmp\/non-repo/);
+  assert.match(html, /not a git repository yet/i);
+  assert.match(html, /Choose a real git repository path/i);
+  assert.match(html, /Control owner alignment confirmed/);
+  assert.match(html, /Approve remediation plan/);
+  assert.match(html, /Patch proposal review/);
+  assert.match(html, /Unified diff/);
+  assert.match(html, /Route privileged admin traffic through SSO/);
+  assert.match(html, /enforceSsoPolicy/);
+  assert.match(html, /Validation review/);
+  assert.match(html, /Original rule re-check/);
+  assert.match(html, /passed/);
+  assert.match(html, /PR export review/);
+  assert.match(html, /codex\/finding-auth-sso/);
+  assert.match(html, /Prepare PR export|Route privileged admin traffic through SSO/);
+  assert.match(html, /Create, apply, and stage locally/);
+  assert.match(html, /Remediation objective/);
+  assert.match(html, /Scope boundaries/);
+  assert.match(html, /Implementation cautions/);
+  assert.match(html, /aria-pressed="true"/);
+});

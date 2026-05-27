@@ -1,0 +1,246 @@
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
+from .config import Settings
+from .domain.models import PriorityMode
+from .api import (
+    build_ranking_payload,
+    build_readiness_payload,
+    build_repository_list_payload,
+    build_repository_summary_payload,
+)
+from .services.prioritization_service import PrioritizationService
+from .services.readiness_service import ReadinessService
+from .services.repository_state import FileBackedRepositoryState, RepositoryState, build_demo_repository_state
+
+
+class LocalGitApplyRequest(BaseModel):
+    target_repo_path: str
+
+
+def build_app_metadata(settings: Settings) -> dict[str, str]:
+    return {
+        "name": settings.app_name,
+        "environment": settings.environment,
+        "api_base_path": settings.api_base_path,
+    }
+
+
+def create_app(
+    settings: Settings | None = None,
+    state: RepositoryState | None = None,
+    prioritization_service: PrioritizationService | None = None,
+    readiness_service: ReadinessService | None = None,
+) -> FastAPI:
+    settings = settings or Settings()
+    state = state or FileBackedRepositoryState.bootstrap_demo(settings.state_store_path)
+    prioritization_service = prioritization_service or PrioritizationService()
+    readiness_service = readiness_service or ReadinessService()
+
+    app = FastAPI(title=settings.app_name)
+
+    def attach_patch_proposals(repository_id: str, ranked_items: list[dict[str, object]]) -> list[dict[str, object]]:
+        enriched_items: list[dict[str, object]] = []
+        for item in ranked_items:
+            patch_proposal = state.get_patch_proposal(repository_id, str(item["finding_id"]))
+            validation_run = state.get_validation_run(repository_id, str(item["finding_id"]))
+            pr_export = state.get_pr_export(repository_id, str(item["finding_id"]))
+            local_git_apply = state.get_local_git_apply(repository_id, str(item["finding_id"]))
+            if patch_proposal is None:
+                if validation_run is None:
+                    if pr_export is None:
+                        if local_git_apply is None:
+                            enriched_items.append(item)
+                        else:
+                            enriched_items.append({
+                                **item,
+                                "local_git_apply": local_git_apply,
+                            })
+                    else:
+                        enriched_item = {
+                            **item,
+                            "pr_export": pr_export,
+                        }
+                        if local_git_apply is not None:
+                            enriched_item["local_git_apply"] = local_git_apply
+                        enriched_items.append(enriched_item)
+                else:
+                    enriched_item = {
+                        **item,
+                        "validation_run": validation_run,
+                    }
+                    if pr_export is not None:
+                        enriched_item["pr_export"] = pr_export
+                    if local_git_apply is not None:
+                        enriched_item["local_git_apply"] = local_git_apply
+                    enriched_items.append(enriched_item)
+                continue
+
+            enriched_item: dict[str, object] = {
+                **item,
+                "patch_proposal": patch_proposal,
+            }
+            if validation_run is not None:
+                enriched_item["validation_run"] = validation_run
+            if pr_export is not None:
+                enriched_item["pr_export"] = pr_export
+            if local_git_apply is not None:
+                enriched_item["local_git_apply"] = local_git_apply
+
+            enriched_items.append(enriched_item)
+
+        return enriched_items
+
+    @app.get(f"{settings.api_base_path}/repositories")
+    def list_repositories() -> list[dict[str, str]]:
+        return build_repository_list_payload(state.list_repositories())
+
+    @app.get(f"{settings.api_base_path}/repositories/{{repository_id}}/summary")
+    def repository_summary(repository_id: str) -> dict[str, object]:
+        try:
+            repository = state.get_repository(repository_id)
+            findings = state.get_findings(repository_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Repository not found") from exc
+
+        readiness = readiness_service.compute_readiness(repository_id, findings)
+        approval_statuses = {
+            finding.id: state.get_finding_status(repository_id, finding.id)
+            for finding in findings
+        }
+        ranked_items = prioritization_service.rank_findings(
+            findings,
+            PriorityMode.DEFAULT,
+            approval_statuses=approval_statuses,
+        )
+        ranked_items = attach_patch_proposals(repository_id, ranked_items)
+        return build_repository_summary_payload(
+            repository,
+            readiness,
+            findings,
+            ranked_items=ranked_items,
+            approval_statuses=approval_statuses,
+        )
+
+    @app.get(f"{settings.api_base_path}/repositories/{{repository_id}}/ranking")
+    def repository_ranking(repository_id: str, mode: str = PriorityMode.DEFAULT.value) -> dict[str, object]:
+        try:
+            findings = state.get_findings(repository_id)
+            priority_mode = PriorityMode(mode)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Repository not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid priority mode") from exc
+
+        approval_statuses = {
+            finding.id: state.get_finding_status(repository_id, finding.id)
+            for finding in findings
+        }
+        ranked_items = prioritization_service.rank_findings(
+            findings,
+            priority_mode,
+            approval_statuses=approval_statuses,
+        )
+        ranked_items = attach_patch_proposals(repository_id, ranked_items)
+        return build_ranking_payload(repository_id, priority_mode.value, ranked_items)
+
+    @app.get(f"{settings.api_base_path}/repositories/{{repository_id}}/readiness")
+    def repository_readiness(repository_id: str) -> dict[str, object]:
+        try:
+            findings = state.get_findings(repository_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Repository not found") from exc
+
+        readiness = readiness_service.compute_readiness(repository_id, findings)
+        return build_readiness_payload(readiness)
+
+    @app.post(f"{settings.api_base_path}/repositories/{{repository_id}}/findings/{{finding_id}}/approve")
+    def approve_finding(repository_id: str, finding_id: str) -> dict[str, object]:
+        try:
+            findings = state.get_findings(repository_id)
+            updated_status = state.approve_finding(repository_id, finding_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Finding not found") from exc
+
+        finding = next((item for item in findings if item.id == finding_id), None)
+        if finding is None:
+            raise HTTPException(status_code=404, detail="Finding not found")
+
+        ranked_item = prioritization_service.rank_findings(
+            [finding],
+            PriorityMode.DEFAULT,
+            approval_statuses={finding.id: updated_status},
+        )[0]
+        return {
+            "finding_id": finding_id,
+            "approval": ranked_item["approval"],
+        }
+
+    @app.post(f"{settings.api_base_path}/repositories/{{repository_id}}/findings/{{finding_id}}/patch-proposal")
+    def generate_patch_proposal(repository_id: str, finding_id: str) -> dict[str, object]:
+        try:
+            patch_proposal = state.generate_patch_proposal(repository_id, finding_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Finding not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        return {
+            "finding_id": finding_id,
+            "patch_proposal": patch_proposal,
+        }
+
+    @app.post(f"{settings.api_base_path}/repositories/{{repository_id}}/findings/{{finding_id}}/validation-run")
+    def generate_validation_run(repository_id: str, finding_id: str) -> dict[str, object]:
+        try:
+            validation_run = state.generate_validation_run(repository_id, finding_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Finding not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        return {
+            "finding_id": finding_id,
+            "validation_run": validation_run,
+        }
+
+    @app.post(f"{settings.api_base_path}/repositories/{{repository_id}}/findings/{{finding_id}}/pr-export")
+    def prepare_pr_export(repository_id: str, finding_id: str) -> dict[str, object]:
+        try:
+            pr_export = state.prepare_pr_export(repository_id, finding_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Finding not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        return {
+            "finding_id": finding_id,
+            "pr_export": pr_export,
+        }
+
+    @app.post(f"{settings.api_base_path}/repositories/{{repository_id}}/findings/{{finding_id}}/local-git-apply")
+    def apply_pr_export_to_target_repo(
+        repository_id: str,
+        finding_id: str,
+        request: LocalGitApplyRequest,
+    ) -> dict[str, object]:
+        try:
+            local_git_apply = state.apply_pr_export_to_target_repo(
+                repository_id,
+                finding_id,
+                request.target_repo_path,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Finding not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        return {
+            "finding_id": finding_id,
+            "local_git_apply": local_git_apply,
+        }
+
+    return app
+
+
+app = create_app()

@@ -1,0 +1,12 @@
+{
+  "name": "enterprise-trust-readiness-platform",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "test:api": "python3 -m unittest discover -s apps/api/tests -v"
+  }
+}

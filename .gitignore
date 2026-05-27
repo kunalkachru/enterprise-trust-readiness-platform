@@ -1,0 +1,9 @@
+.DS_Store
+__pycache__/
+.pytest_cache/
+*.pyc
+
+apps/api/.data/
+apps/web/dist/
+apps/web/.dev/
+node_modules/
