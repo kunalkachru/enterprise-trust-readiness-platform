@@ -17,6 +17,28 @@ from etrp.services.repository_state import FileBackedRepositoryState, build_demo
 
 
 class ApiContractTests(unittest.TestCase):
+    def test_health_endpoint_exposes_hardening_metadata_without_auth(self) -> None:
+        client = TestClient(
+            create_app(
+                settings=Settings(
+                    environment="production",
+                    api_key="secret-token",
+                ),
+                state=build_demo_repository_state(),
+            )
+        )
+
+        health_response = client.get("/api/health")
+
+        self.assertEqual(health_response.status_code, 200)
+        payload = health_response.json()
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["environment"], "production")
+        self.assertTrue(payload["auth_required"])
+        self.assertIn("request_id", payload)
+        self.assertIn("X-Request-ID", health_response.headers)
+        self.assertEqual(health_response.headers["X-Content-Type-Options"], "nosniff")
+
     def test_repository_summary_payload_includes_dashboard_contract(self) -> None:
         repository = Repository(
             id="repo_1",
@@ -181,6 +203,46 @@ class ApiContractTests(unittest.TestCase):
         self.assertIn("scorecard", readiness_payload)
         self.assertIn("framework_views", readiness_payload)
         self.assertEqual(secondary_readiness_payload["repository_id"], "repo_ops")
+
+    def test_api_key_auth_blocks_protected_endpoints_without_valid_header(self) -> None:
+        client = TestClient(
+            create_app(
+                settings=Settings(
+                    environment="production",
+                    api_key="secret-token",
+                ),
+                state=build_demo_repository_state(),
+            )
+        )
+
+        unauthorized_response = client.get("/api/repositories")
+        forbidden_response = client.get(
+            "/api/repositories",
+            headers={"X-ETRP-API-Key": "wrong-token"},
+        )
+        authorized_response = client.get(
+            "/api/repositories",
+            headers={"X-ETRP-API-Key": "secret-token"},
+        )
+
+        self.assertEqual(unauthorized_response.status_code, 401)
+        self.assertEqual(unauthorized_response.json()["error_code"], "auth_required")
+        self.assertIn("request_id", unauthorized_response.json())
+        self.assertEqual(forbidden_response.status_code, 403)
+        self.assertEqual(forbidden_response.json()["error_code"], "auth_invalid")
+        self.assertEqual(authorized_response.status_code, 200)
+
+    def test_not_found_errors_return_standardized_payload_and_request_headers(self) -> None:
+        client = TestClient(create_app(state=build_demo_repository_state()))
+
+        response = client.get("/api/repositories/not_real/readiness")
+
+        self.assertEqual(response.status_code, 404)
+        payload = response.json()
+        self.assertEqual(payload["error_code"], "not_found")
+        self.assertIn("request_id", payload)
+        self.assertEqual(response.headers["X-Request-ID"], payload["request_id"])
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
 
     def test_http_approval_endpoint_updates_finding_review_state(self) -> None:
         client = TestClient(create_app(state=build_demo_repository_state()))

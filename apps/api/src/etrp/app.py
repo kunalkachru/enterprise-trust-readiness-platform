@@ -1,7 +1,13 @@
+import hmac
+import logging
+from contextvars import ContextVar
 from pathlib import Path
 from threading import Thread
+from time import perf_counter
+from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from .config import Settings
@@ -42,6 +48,8 @@ def build_app_metadata(settings: Settings) -> dict[str, str]:
         "name": settings.app_name,
         "environment": settings.environment,
         "api_base_path": settings.api_base_path,
+        "auth_header_name": settings.auth_header_name,
+        "auth_required": str(settings.auth_required).lower(),
     }
 
 
@@ -61,6 +69,100 @@ def create_app(
     readiness_service = readiness_service or ReadinessService()
 
     app = FastAPI(title=settings.app_name)
+    logger = logging.getLogger("etrp.api")
+    request_id_context: ContextVar[str] = ContextVar("request_id", default="")
+
+    def _request_id() -> str:
+        request_id = request_id_context.get().strip()
+        return request_id or "unknown-request"
+
+    def _security_headers() -> dict[str, str]:
+        return {
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Frame-Options": "DENY",
+        }
+
+    def _error_response(status_code: int, detail: str, error_code: str) -> JSONResponse:
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                "detail": detail,
+                "error_code": error_code,
+                "request_id": _request_id(),
+            },
+            headers={
+                "X-Request-ID": _request_id(),
+                **_security_headers(),
+            },
+        )
+
+    def _authorize_request(request: Request) -> JSONResponse | None:
+        if not request.url.path.startswith(settings.api_base_path):
+            return None
+        if request.url.path == f"{settings.api_base_path}/health":
+            return None
+        if not settings.auth_required:
+            return None
+
+        provided_key = request.headers.get(settings.auth_header_name)
+        if provided_key is None:
+            return _error_response(401, "API key is required for this environment.", "auth_required")
+        if not hmac.compare_digest(provided_key, settings.api_key or ""):
+            return _error_response(403, "API key is not valid for this environment.", "auth_invalid")
+        return None
+
+    @app.middleware("http")
+    async def request_hardening_middleware(request: Request, call_next):
+        request_id = request.headers.get("X-Request-ID", f"req_{uuid4().hex[:12]}")
+        request_id_context.set(request_id)
+        started_at = perf_counter()
+
+        auth_response = _authorize_request(request)
+        if auth_response is not None:
+            return auth_response
+
+        try:
+            response = await call_next(request)
+        except HTTPException as exc:
+            response = _error_response(
+                exc.status_code,
+                str(exc.detail),
+                "not_found" if exc.status_code == 404 else "http_error",
+            )
+        except Exception:
+            logger.exception("Unhandled API error", extra={"request_id": request_id, "path": request.url.path})
+            response = _error_response(500, "Internal server error", "internal_error")
+
+        duration_ms = round((perf_counter() - started_at) * 1000, 2)
+        response.headers["X-Request-ID"] = request_id
+        for header_name, header_value in _security_headers().items():
+            response.headers.setdefault(header_name, header_value)
+        logger.info(
+            "api_request_complete",
+            extra={
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": response.status_code,
+                "duration_ms": duration_ms,
+            },
+        )
+        return response
+
+    @app.exception_handler(HTTPException)
+    async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+        return _error_response(
+            exc.status_code,
+            str(exc.detail),
+            "not_found" if exc.status_code == 404 else "http_error",
+        )
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled API error", extra={"request_id": _request_id(), "path": request.url.path})
+        return _error_response(500, "Internal server error", "internal_error")
 
     def _workflow_job_snapshot(job: dict[str, object]) -> dict[str, object]:
         return {
@@ -206,6 +308,15 @@ def create_app(
     @app.get(f"{settings.api_base_path}/repositories")
     def list_repositories() -> list[dict[str, str]]:
         return build_repository_list_payload(state.list_repositories())
+
+    @app.get(f"{settings.api_base_path}/health")
+    def health() -> dict[str, object]:
+        return {
+            "status": "ok",
+            "environment": settings.environment,
+            "auth_required": settings.auth_required,
+            "request_id": _request_id(),
+        }
 
     @app.get(f"{settings.api_base_path}/repositories/{{repository_id}}/summary")
     def repository_summary(repository_id: str) -> dict[str, object]:
