@@ -6,6 +6,10 @@ This repository contains the initial monorepo scaffold for the Enterprise Trust 
 
 This project was built iteratively with OpenAI Codex, with the implementation history and repository check-in performed through Codex as part of the hackathon workflow requirement.
 
+Hackathon handoff:
+
+- [Hackathon MVP Package](/Users/kunalkachru/Documents/Codex/2026-05-25-superpowers-plugin-superpowers-openai-curated-i/docs/hackathon-mvp-package.md)
+
 ## Layout
 
 - `apps/api` - Python backend modular monolith
@@ -50,6 +54,20 @@ http://127.0.0.1:4173/?api=http://127.0.0.1:8000&repo=repo_demo&mode=default
 The frontend reads the backend directly. Invalid `mode` values are normalized to `default` before the ranking request is sent.
 
 For hardened environments, the backend can require an API key via the `X-ETRP-API-Key` header. Production settings now require configuring an API key before startup.
+
+## Demo Quickstart
+
+Prepare the target repo used in the scripted demo:
+
+```bash
+bash scripts/prepare-demo-target-repo.sh /tmp/etrp-demo-target-repo
+```
+
+Then open:
+
+```text
+http://127.0.0.1:4173/?api=http://127.0.0.1:8000&repo=repo_demo&mode=default&targetRepoPath=/tmp/etrp-demo-target-repo
+```
 
 ## Testing And Release Gate
 

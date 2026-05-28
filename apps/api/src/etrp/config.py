@@ -1,3 +1,4 @@
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,3 +31,24 @@ class Settings:
     @property
     def auth_required(self) -> bool:
         return bool(self.api_key)
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        return cls(
+            app_name=os.getenv("ETRP_APP_NAME", cls.app_name),
+            environment=os.getenv("ETRP_ENVIRONMENT", cls.environment),
+            api_base_path=os.getenv("ETRP_API_BASE_PATH", cls.api_base_path),
+            dev_host=os.getenv("ETRP_DEV_HOST", cls.dev_host),
+            dev_port=int(os.getenv("ETRP_DEV_PORT", str(cls.dev_port))),
+            dev_reload=_parse_bool(os.getenv("ETRP_DEV_RELOAD"), cls.dev_reload),
+            persistence_backend=os.getenv("ETRP_PERSISTENCE_BACKEND", cls.persistence_backend),
+            state_store_path=Path(os.getenv("ETRP_STATE_STORE_PATH", str(cls.state_store_path))),
+            api_key=os.getenv("ETRP_API_KEY") or None,
+            auth_header_name=os.getenv("ETRP_AUTH_HEADER_NAME", cls.auth_header_name),
+        )
+
+
+def _parse_bool(value: str | None, default: bool) -> bool:
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}

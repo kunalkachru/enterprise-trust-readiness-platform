@@ -59,7 +59,7 @@ def create_app(
     prioritization_service: PrioritizationService | None = None,
     readiness_service: ReadinessService | None = None,
 ) -> FastAPI:
-    settings = settings or Settings()
+    settings = settings or Settings.from_env()
     if state is None:
         if settings.persistence_backend == "file":
             state = FileBackedRepositoryState.bootstrap_demo(settings.state_store_path)

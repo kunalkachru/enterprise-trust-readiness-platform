@@ -14,7 +14,7 @@ def build_uvicorn_config(settings: Settings) -> dict[str, object]:
 def main() -> None:
     import uvicorn
 
-    uvicorn.run(**build_uvicorn_config(Settings()))
+    uvicorn.run(**build_uvicorn_config(Settings.from_env()))
 
 
 if __name__ == "__main__":
