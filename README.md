@@ -23,6 +23,7 @@ The repository now contains a working end-to-end review flow between the Python 
 - selected-finding review, approval identity/audit trail, patch proposal, executed validation, PR export, local git apply, remote push, and GitHub PR flows
 - additive async workflow jobs with queued, running, completed, and failed status plus polling-friendly UI status
 - hardened local git apply safeguards for dirty repos, missing files, patch mismatch, and branch reuse reporting
+- production-hardening middleware for request IDs, security headers, standardized error payloads, and optional API-key auth
 - shared contract documentation in `packages/contracts/platform-contracts.md`
 
 ## Run Locally
@@ -48,6 +49,8 @@ http://127.0.0.1:4173/?api=http://127.0.0.1:8000&repo=repo_demo&mode=default
 
 The frontend reads the backend directly. Invalid `mode` values are normalized to `default` before the ranking request is sent.
 
+For hardened environments, the backend can require an API key via the `X-ETRP-API-Key` header. Production settings now require configuring an API key before startup.
+
 ## Testing And Release Gate
 
 Use the full release gate before and after each major phase:
@@ -62,6 +65,7 @@ This release gate currently verifies:
 - end-to-end review flow coverage through approval, patch proposal, validation, PR export, local git apply, remote git push, and GitHub PR creation states
 - executed target-repo validation coverage with persisted command results and rerun history
 - async workflow job submission, status polling, and durable job history
+- auth, health, request-ID, and standardized error payload coverage
 - frontend rendering and runtime coverage
 - frontend production build
 

@@ -21,6 +21,21 @@ The current dashboard integration consumes:
 
 The frontend runtime defaults to `repo_demo` and `default`, clamps invalid priority modes back to `default`, falls back to the first repository returned by `GET /api/repositories` when a requested repository is unavailable, and accepts an optional `targetRepoPath` query parameter for local git apply review.
 
+## Runtime Hardening
+
+- `GET /api/health` is intentionally unauthenticated and returns basic liveness plus hardening metadata.
+- All API responses now include `X-Request-ID`.
+- API responses now include security headers:
+  - `X-Content-Type-Options: nosniff`
+  - `Cache-Control: no-store`
+  - `Referrer-Policy: no-referrer`
+  - `X-Frame-Options: DENY`
+- When `api_key` is configured, all `/api/*` endpoints except `/api/health` require `X-ETRP-API-Key`.
+- Standardized error responses now include:
+  - `detail`
+  - `error_code`
+  - `request_id`
+
 ## Durable State Behavior
 
 The backend now defaults to a SQLite-backed demo state store rooted at:
