@@ -16,6 +16,8 @@ The current dashboard integration consumes:
 - `POST /api/repositories/{repository_id}/findings/{finding_id}/local-git-apply`
 - `POST /api/repositories/{repository_id}/findings/{finding_id}/remote-git-push`
 - `POST /api/repositories/{repository_id}/findings/{finding_id}/github-pr`
+- `POST /api/repositories/{repository_id}/findings/{finding_id}/jobs`
+- `GET /api/repositories/{repository_id}/findings/{finding_id}/jobs/{job_id}`
 
 The frontend runtime defaults to `repo_demo` and `default`, clamps invalid priority modes back to `default`, falls back to the first repository returned by `GET /api/repositories` when a requested repository is unavailable, and accepts an optional `targetRepoPath` query parameter for local git apply review.
 
@@ -33,6 +35,7 @@ What persists today:
 - executed target-repo validation command results and rerun history
 - generated PR export packages
 - local git apply status
+- async workflow job records and terminal summaries
 
 What remains seeded/static today:
 
@@ -130,6 +133,7 @@ Notes:
 - `local_git_apply` is an additive execution-status block that appears after PR export review and records whether the reviewed package was blocked or staged against a real local git repository path.
 - `remote_git_push` is an additive execution-status block that appears after local git apply and records whether the reviewed branch was blocked or pushed to a configured remote, together with PR handoff metadata.
 - `github_pull_request` is an additive execution-status block that appears after remote git push and records whether pull request creation was blocked or completed through the GitHub CLI workflow.
+- `latest_workflow_job` is an additive orchestration-status block that exposes the most recent async workflow job for a finding, including queued/running/completed/failed status and terminal summary.
 - local git apply now includes Phase 2 hardening: dirty-working-tree blocking, expected-file preflight, patch-content preflight, branch reuse reporting, and operator guidance for next actions.
 
 ## Repository Ranking Payload

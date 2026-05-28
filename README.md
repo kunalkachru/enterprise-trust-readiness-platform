@@ -20,7 +20,8 @@ The repository now contains a working end-to-end review flow between the Python 
 - FastAPI endpoints for repository list, summary, ranking, and readiness
 - durable SQLite-backed demo repository state for `repo_demo`
 - frontend dashboard sections for hero readiness, scorecard, top blockers, prioritized queue, and recommended next actions
-- selected-finding review, approval identity/audit trail, patch proposal, executed validation, PR export, and local git apply flows
+- selected-finding review, approval identity/audit trail, patch proposal, executed validation, PR export, local git apply, remote push, and GitHub PR flows
+- additive async workflow jobs with queued, running, completed, and failed status plus polling-friendly UI status
 - hardened local git apply safeguards for dirty repos, missing files, patch mismatch, and branch reuse reporting
 - shared contract documentation in `packages/contracts/platform-contracts.md`
 
@@ -60,6 +61,7 @@ This release gate currently verifies:
 - backend unit and API contract coverage
 - end-to-end review flow coverage through approval, patch proposal, validation, PR export, local git apply, remote git push, and GitHub PR creation states
 - executed target-repo validation coverage with persisted command results and rerun history
+- async workflow job submission, status polling, and durable job history
 - frontend rendering and runtime coverage
 - frontend production build
 

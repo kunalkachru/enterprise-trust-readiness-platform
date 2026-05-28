@@ -90,6 +90,49 @@ export function renderFindingReview(viewModel: DashboardViewModel["selectedFindi
   `;
 }
 
+export function renderWorkflowJobStatus(viewModel: DashboardViewModel["selectedFinding"]): string {
+  const workflowJob = viewModel.latestWorkflowJob;
+  const workflowContent = workflowJob === null
+    ? `<p class="review-inline-meta">Long-running workflow actions will report queued, running, and completed status here.</p>`
+    : `
+        <span class="pill pill--impact">${escapeHtml(workflowJob.status.replaceAll("_", " "))}</span>
+        <dl class="review-metrics review-metrics--stacked">
+          <div>
+            <dt>Operation</dt>
+            <dd>${escapeHtml(workflowJob.operation.replaceAll("_", " "))}</dd>
+          </div>
+          <div>
+            <dt>Created at</dt>
+            <dd>${escapeHtml(workflowJob.createdAt)}</dd>
+          </div>
+          <div>
+            <dt>Started at</dt>
+            <dd>${escapeHtml(workflowJob.startedAt ?? "Pending")}</dd>
+          </div>
+          <div>
+            <dt>Completed at</dt>
+            <dd>${escapeHtml(workflowJob.completedAt ?? "Pending")}</dd>
+          </div>
+        </dl>
+        <p>${escapeHtml(workflowJob.resultSummary || "Workflow job is queued for execution.")}</p>
+      `;
+
+  return `
+    <section class="panel panel--wide">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">Workflow job status</p>
+          <h2>Async orchestration checkpoint</h2>
+        </div>
+        <p class="panel-copy">Long-running actions now move through queued, running, and terminal states with polling-friendly status.</p>
+      </div>
+      <div class="review-card review-card--plan">
+        ${workflowContent}
+      </div>
+    </section>
+  `;
+}
+
 export function renderRemediationPlanSummary(viewModel: DashboardViewModel["selectedFinding"]): string {
   const patchGateCopy = viewModel.approval.readyForPatchGeneration
     ? "Patch generation may proceed once review confirms the current approval state."

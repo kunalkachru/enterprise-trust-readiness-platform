@@ -258,6 +258,15 @@ const rankingFixture = {
           "Use a GitHub-backed remote if you want the platform to open a GitHub pull request automatically.",
         ],
       },
+      latest_workflow_job: {
+        job_id: "job_local_apply_1",
+        operation: "local_git_apply",
+        status: "running",
+        created_at: "2026-05-28T09:00:00Z",
+        started_at: "2026-05-28T09:00:01Z",
+        completed_at: null,
+        result_summary: "Applying the reviewed diff to the target repository.",
+      },
     },
     {
       finding_id: "finding_logging",
@@ -363,4 +372,6 @@ test("buildDashboardViewModel maps backend payloads into interactive first-page 
   assert.equal(viewModel.selectedFinding.remoteGitPush?.status, "blocked");
   assert.equal(viewModel.selectedFinding.remoteGitPush?.remoteName, "origin");
   assert.equal(viewModel.selectedFinding.githubPullRequest?.status, "blocked");
+  assert.equal(viewModel.selectedFinding.latestWorkflowJob?.status, "running");
+  assert.match(viewModel.selectedFinding.latestWorkflowJob?.resultSummary ?? "", /applying the reviewed diff/i);
 });

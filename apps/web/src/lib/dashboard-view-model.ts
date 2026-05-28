@@ -160,6 +160,15 @@ export interface QueueItemViewModel {
     prUrl: string | null;
     operatorGuidance: string[];
   } | null;
+  latestWorkflowJob: {
+    jobId: string;
+    operation: string;
+    status: string;
+    createdAt: string;
+    startedAt: string | null;
+    completedAt: string | null;
+    resultSummary: string;
+  } | null;
 }
 
 export interface QueueViewModel {
@@ -251,6 +260,19 @@ export interface DashboardViewModel {
       summary: string;
       requiredChecks: string[];
       readyForPatchGeneration: boolean;
+      approvedBy: {
+        name: string;
+        email: string;
+      } | null;
+      approvedAt: string | null;
+      note: string;
+      auditLog: {
+        event: string;
+        at: string;
+        actorName: string;
+        actorEmail: string;
+        note: string;
+      }[];
     };
     patchProposal: {
       status: string;
@@ -268,10 +290,34 @@ export interface DashboardViewModel {
     validationRun: {
       status: string;
       summary: string;
+      executionMode: string;
+      targetRepoPath: string | null;
+      commandResults: {
+        command: string;
+        status: string;
+        exitCode: number;
+        stdoutExcerpt: string;
+        stderrExcerpt: string;
+        summary: string;
+      }[];
       checks: {
         name: string;
         status: string;
         detail: string;
+      }[];
+      history: {
+        ranAt: string;
+        executionMode: string;
+        status: string;
+        targetRepoPath: string | null;
+        commandResults: {
+          command: string;
+          status: string;
+          exitCode: number;
+          stdoutExcerpt: string;
+          stderrExcerpt: string;
+          summary: string;
+        }[];
       }[];
     } | null;
     prExport: {
@@ -313,6 +359,15 @@ export interface DashboardViewModel {
       prNumber: number | null;
       prUrl: string | null;
       operatorGuidance: string[];
+    } | null;
+    latestWorkflowJob: {
+      jobId: string;
+      operation: string;
+      status: string;
+      createdAt: string;
+      startedAt: string | null;
+      completedAt: string | null;
+      resultSummary: string;
     } | null;
   };
   nextActions: NextActionViewModel[];
@@ -487,6 +542,18 @@ export function buildDashboardViewModel(
           operatorGuidance: githubPullRequest.operator_guidance ?? [],
         }
       : null;
+    const latestWorkflowJob = item.latest_workflow_job;
+    const latestWorkflowJobViewModel = latestWorkflowJob
+      ? {
+          jobId: latestWorkflowJob.job_id,
+          operation: latestWorkflowJob.operation,
+          status: latestWorkflowJob.status,
+          createdAt: latestWorkflowJob.created_at,
+          startedAt: latestWorkflowJob.started_at ?? null,
+          completedAt: latestWorkflowJob.completed_at ?? null,
+          resultSummary: latestWorkflowJob.result_summary,
+        }
+      : null;
 
     return {
       findingId: item.finding_id,
@@ -533,6 +600,7 @@ export function buildDashboardViewModel(
       localGitApply: localGitApplyViewModel,
       remoteGitPush: remoteGitPushViewModel,
       githubPullRequest: githubPullRequestViewModel,
+      latestWorkflowJob: latestWorkflowJobViewModel,
     };
   });
 
@@ -609,6 +677,7 @@ export function buildDashboardViewModel(
       localGitApply: selectedItem.localGitApply,
       remoteGitPush: selectedItem.remoteGitPush,
       githubPullRequest: selectedItem.githubPullRequest,
+      latestWorkflowJob: selectedItem.latestWorkflowJob,
     },
     nextActions: summary.recommended_next_actions.map((action) => ({
       findingId: action.finding_id,
@@ -743,5 +812,6 @@ function buildFallbackSelectedFinding(
     localGitApply: null,
     remoteGitPush: null,
     githubPullRequest: null,
+    latestWorkflowJob: null,
   };
 }

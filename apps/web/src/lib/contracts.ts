@@ -158,6 +158,15 @@ export interface RankedFindingPayload {
     pr_url?: string;
     operator_guidance?: string[];
   };
+  latest_workflow_job?: {
+    job_id: string;
+    operation: string;
+    status: string;
+    created_at: string;
+    started_at: string | null;
+    completed_at: string | null;
+    result_summary: string;
+  };
   remediation_summary: {
     status: string;
     summary: string;

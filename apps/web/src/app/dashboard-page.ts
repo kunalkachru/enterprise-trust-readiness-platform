@@ -6,19 +6,18 @@ import {
   renderPrExportReview,
   renderRemediationPlanSummary,
   renderValidationReview,
+  renderWorkflowJobStatus,
 } from "../components/finding-detail.ts";
 import { renderReadinessScorecard } from "../components/readiness-scorecard.ts";
 import { renderRemediationQueue } from "../components/remediation-queue.ts";
 import { renderRuntimeStatus } from "../components/rl-cockpit.ts";
 import {
-  applyLocalGitExport,
   approveFinding,
-  createGithubPullRequest,
-  executeTargetRepoValidation,
+  createWorkflowJob,
   fetchRepositories,
+  fetchWorkflowJob,
   generatePatchProposal,
   generateValidationRun,
-  pushRemoteGitBranch,
   preparePrExport,
   fetchRepositoryRanking,
   fetchRepositoryReadiness,
@@ -33,6 +32,7 @@ export async function loadDashboardPage(root: HTMLElement, runtime: DashboardRun
   let requestVersion = 0;
   let selectedFindingId = "";
   let latestViewModel: ReturnType<typeof buildDashboardViewModel> | null = null;
+  const delay = async (ms: number): Promise<void> => new Promise((resolve) => window.setTimeout(resolve, ms));
 
   const renderCurrentDashboard = (): void => {
     if (latestViewModel === null) {
@@ -66,29 +66,23 @@ export async function loadDashboardPage(root: HTMLElement, runtime: DashboardRun
         await refreshDashboard();
       },
       async (findingId) => {
-        await executeTargetRepoValidation(currentRuntime.baseUrl, currentRuntime.repositoryId, findingId);
-        await refreshDashboard();
+        await runWorkflowJob(findingId, { operation: "target_repo_validation" });
       },
       async (findingId) => {
         await preparePrExport(currentRuntime.baseUrl, currentRuntime.repositoryId, findingId);
         await refreshDashboard();
       },
       async (findingId) => {
-        await applyLocalGitExport(
-          currentRuntime.baseUrl,
-          currentRuntime.repositoryId,
-          findingId,
-          currentRuntime.targetRepoPath,
-        );
-        await refreshDashboard();
+        await runWorkflowJob(findingId, {
+          operation: "local_git_apply",
+          target_repo_path: currentRuntime.targetRepoPath,
+        });
       },
       async (findingId) => {
-        await pushRemoteGitBranch(currentRuntime.baseUrl, currentRuntime.repositoryId, findingId);
-        await refreshDashboard();
+        await runWorkflowJob(findingId, { operation: "remote_git_push" });
       },
       async (findingId) => {
-        await createGithubPullRequest(currentRuntime.baseUrl, currentRuntime.repositoryId, findingId);
-        await refreshDashboard();
+        await runWorkflowJob(findingId, { operation: "github_pull_request" });
       },
     );
   };
@@ -134,6 +128,32 @@ export async function loadDashboardPage(root: HTMLElement, runtime: DashboardRun
         renderError(root, error);
       }
     }
+  };
+
+  const runWorkflowJob = async (
+    findingId: string,
+    payload: {
+      operation: string;
+      target_repo_path?: string;
+    },
+  ): Promise<void> => {
+    const job = await createWorkflowJob(currentRuntime.baseUrl, currentRuntime.repositoryId, findingId, payload);
+    await refreshDashboard();
+
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const latestJob = await fetchWorkflowJob(
+        currentRuntime.baseUrl,
+        currentRuntime.repositoryId,
+        findingId,
+        job.job_id,
+      );
+      if (latestJob.status === "completed" || latestJob.status === "failed") {
+        break;
+      }
+      await delay(150);
+    }
+
+    await refreshDashboard();
   };
 
   await refreshDashboard();
@@ -242,6 +262,7 @@ export function renderDashboardDocument(
         ${renderRuntimeStatus(viewModel.nextActions)}
         ${renderFindingHighlights(viewModel.topFindings, viewModel.selectedFinding.findingId)}
         ${renderFindingReview(viewModel.selectedFinding)}
+        ${renderWorkflowJobStatus(viewModel.selectedFinding)}
         ${renderRemediationPlanSummary(viewModel.selectedFinding)}
         ${renderPatchProposalReview(viewModel.selectedFinding)}
         ${renderValidationReview(viewModel.selectedFinding)}
@@ -516,6 +537,13 @@ function withSelectedFinding(
       controlCoverage: selectedQueueItem.controlCoverage,
       remediationReview: selectedQueueItem.remediationReview,
       approval: selectedQueueItem.approval,
+      patchProposal: selectedQueueItem.patchProposal,
+      validationRun: selectedQueueItem.validationRun,
+      prExport: selectedQueueItem.prExport,
+      localGitApply: selectedQueueItem.localGitApply,
+      remoteGitPush: selectedQueueItem.remoteGitPush,
+      githubPullRequest: selectedQueueItem.githubPullRequest,
+      latestWorkflowJob: selectedQueueItem.latestWorkflowJob,
     },
   };
 }

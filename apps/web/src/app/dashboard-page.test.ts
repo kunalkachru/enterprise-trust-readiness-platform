@@ -216,6 +216,15 @@ const viewModel = buildDashboardViewModel(
             "Use a GitHub-backed remote if you want the platform to open a GitHub pull request automatically.",
           ],
         },
+        latest_workflow_job: {
+          job_id: "job_local_apply_1",
+          operation: "local_git_apply",
+          status: "running",
+          created_at: "2026-05-28T09:00:00Z",
+          started_at: "2026-05-28T09:00:01Z",
+          completed_at: null,
+          result_summary: "Applying the reviewed diff to the target repository.",
+        },
       },
     ],
     recommended_next_actions: [
@@ -412,6 +421,15 @@ const viewModel = buildDashboardViewModel(
             "Use a GitHub-backed remote if you want the platform to open a GitHub pull request automatically.",
           ],
         },
+        latest_workflow_job: {
+          job_id: "job_local_apply_1",
+          operation: "local_git_apply",
+          status: "running",
+          created_at: "2026-05-28T09:00:00Z",
+          started_at: "2026-05-28T09:00:01Z",
+          completed_at: null,
+          result_summary: "Applying the reviewed diff to the target repository.",
+        },
       },
     ],
   },
@@ -467,6 +485,8 @@ test("renderDashboardDocument includes repository and priority controls plus fra
   assert.match(html, /codex\/finding-auth-sso/);
   assert.match(html, /Prepare PR export|Route privileged admin traffic through SSO/);
   assert.match(html, /Create, apply, and stage locally/);
+  assert.match(html, /Workflow job status/);
+  assert.match(html, /Applying the reviewed diff/i);
   assert.match(html, /Remediation objective/);
   assert.match(html, /Scope boundaries/);
   assert.match(html, /Implementation cautions/);

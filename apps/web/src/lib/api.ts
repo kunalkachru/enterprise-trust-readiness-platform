@@ -142,6 +142,46 @@ export async function createGithubPullRequest(
   );
 }
 
+export interface WorkflowJobPayload {
+  job_id: string;
+  operation: string;
+  status: string;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  result_summary: string;
+}
+
+export async function createWorkflowJob(
+  baseUrl: string,
+  repositoryId: string,
+  findingId: string,
+  payload: {
+    operation: string;
+    target_repo_path?: string;
+  },
+): Promise<WorkflowJobPayload> {
+  const response = await postJson<{ job: WorkflowJobPayload }>(
+    `${baseUrl}/api/repositories/${repositoryId}/findings/${findingId}/jobs`,
+    "workflow job",
+    payload,
+  );
+  return response.job;
+}
+
+export async function fetchWorkflowJob(
+  baseUrl: string,
+  repositoryId: string,
+  findingId: string,
+  jobId: string,
+): Promise<WorkflowJobPayload> {
+  const response = await fetchJson<{ job: WorkflowJobPayload }>(
+    `${baseUrl}/api/repositories/${repositoryId}/findings/${findingId}/jobs/${jobId}`,
+    "workflow job",
+  );
+  return response.job;
+}
+
 async function fetchJson<T>(url: string, label: string): Promise<T> {
   const response = await fetch(url);
 
@@ -152,7 +192,7 @@ async function fetchJson<T>(url: string, label: string): Promise<T> {
   return (await response.json()) as T;
 }
 
-async function postJson(url: string, label: string, body?: object): Promise<void> {
+async function postJson<T>(url: string, label: string, body?: object): Promise<T> {
   const response = await fetch(url, {
     method: "POST",
     headers: body === undefined
@@ -166,4 +206,6 @@ async function postJson(url: string, label: string, body?: object): Promise<void
   if (!response.ok) {
     throw new Error(`Failed to submit ${label}: ${response.status}`);
   }
+
+  return (await response.json()) as T;
 }
