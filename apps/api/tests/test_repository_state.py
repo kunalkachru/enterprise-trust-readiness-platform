@@ -194,6 +194,24 @@ class RepositoryStateTests(unittest.TestCase):
             self.assertEqual(second_run["status"], "success")
             self.assertGreaterEqual(len(second_run["history"]), 3)
 
+    def test_in_memory_state_tracks_async_workflow_job_lifecycle(self) -> None:
+        state = build_demo_repository_state()
+
+        queued_job = state.create_workflow_job("repo_demo", "finding_1", "target_repo_validation")
+        running_job = state.mark_workflow_job_running("repo_demo", "finding_1", str(queued_job["job_id"]))
+        completed_job = state.complete_workflow_job(
+            "repo_demo",
+            "finding_1",
+            str(queued_job["job_id"]),
+            {"summary": "Repository validation checks passed against the staged target repository."},
+        )
+
+        self.assertEqual(queued_job["status"], "queued")
+        self.assertEqual(running_job["status"], "running")
+        self.assertEqual(completed_job["status"], "completed")
+        self.assertIn("Repository validation checks passed", completed_job["result_summary"])
+        self.assertEqual(state.get_latest_workflow_job("repo_demo", "finding_1")["job_id"], queued_job["job_id"])
+
     def test_in_memory_state_prepares_pr_export_after_validation(self) -> None:
         state = build_demo_repository_state()
         state.approve_finding("repo_demo", "finding_1")
@@ -370,6 +388,27 @@ class RepositoryStateTests(unittest.TestCase):
                 str(repo_path),
             )
 
+    def test_file_backed_state_persists_workflow_jobs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "state-store.json"
+
+            first_state = FileBackedRepositoryState.bootstrap_demo(state_path)
+            queued_job = first_state.create_workflow_job("repo_demo", "finding_1", "remote_git_push")
+            first_state.mark_workflow_job_running("repo_demo", "finding_1", str(queued_job["job_id"]))
+            first_state.complete_workflow_job(
+                "repo_demo",
+                "finding_1",
+                str(queued_job["job_id"]),
+                {"summary": "The reviewed branch has been committed locally and pushed to the configured remote."},
+            )
+
+            second_state = FileBackedRepositoryState.bootstrap_demo(state_path)
+            latest_job = second_state.get_latest_workflow_job("repo_demo", "finding_1")
+
+            self.assertIsNotNone(latest_job)
+            self.assertEqual(latest_job["status"], "completed")
+            self.assertEqual(latest_job["operation"], "remote_git_push")
+
     def test_in_memory_state_blocks_remote_push_when_no_remote_is_configured(self) -> None:
         state = build_demo_repository_state()
         state.approve_finding("repo_demo", "finding_1")
@@ -503,6 +542,27 @@ class RepositoryStateTests(unittest.TestCase):
 
             self.assertEqual(validation_run["execution_mode"], "target_repo")
             self.assertGreaterEqual(len(validation_run["history"]), 2)
+
+    def test_sqlite_backed_state_persists_workflow_jobs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "state-store.sqlite3"
+
+            first_state = SQLiteBackedRepositoryState.bootstrap_demo(state_path)
+            queued_job = first_state.create_workflow_job("repo_demo", "finding_1", "github_pull_request")
+            first_state.mark_workflow_job_running("repo_demo", "finding_1", str(queued_job["job_id"]))
+            first_state.fail_workflow_job(
+                "repo_demo",
+                "finding_1",
+                str(queued_job["job_id"]),
+                "GitHub PR creation is blocked because gh authentication is not valid.",
+            )
+
+            second_state = SQLiteBackedRepositoryState.bootstrap_demo(state_path)
+            latest_job = second_state.get_latest_workflow_job("repo_demo", "finding_1")
+
+            self.assertIsNotNone(latest_job)
+            self.assertEqual(latest_job["status"], "failed")
+            self.assertEqual(latest_job["operation"], "github_pull_request")
 
     def test_sqlite_backed_state_persists_remote_and_github_artifacts(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

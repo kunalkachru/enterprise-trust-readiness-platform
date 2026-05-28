@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
+from uuid import uuid4
 
 from etrp.domain.models import Finding, Repository
 from etrp.domain.workflows import can_transition
@@ -82,6 +83,42 @@ class RepositoryState(Protocol):
     def get_github_pull_request(self, repository_id: str, finding_id: str) -> dict[str, object] | None:
         ...
 
+    def create_workflow_job(
+        self,
+        repository_id: str,
+        finding_id: str,
+        operation: str,
+        payload: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        ...
+
+    def get_workflow_job(self, repository_id: str, finding_id: str, job_id: str) -> dict[str, object] | None:
+        ...
+
+    def get_latest_workflow_job(self, repository_id: str, finding_id: str) -> dict[str, object] | None:
+        ...
+
+    def mark_workflow_job_running(self, repository_id: str, finding_id: str, job_id: str) -> dict[str, object]:
+        ...
+
+    def complete_workflow_job(
+        self,
+        repository_id: str,
+        finding_id: str,
+        job_id: str,
+        result_payload: dict[str, object],
+    ) -> dict[str, object]:
+        ...
+
+    def fail_workflow_job(
+        self,
+        repository_id: str,
+        finding_id: str,
+        job_id: str,
+        error_message: str,
+    ) -> dict[str, object]:
+        ...
+
 
 class InMemoryRepositoryState:
     def __init__(
@@ -106,6 +143,7 @@ class InMemoryRepositoryState:
         self._local_git_applies: dict[str, dict[str, dict[str, object]]] = {}
         self._remote_git_pushes: dict[str, dict[str, dict[str, object]]] = {}
         self._github_pull_requests: dict[str, dict[str, dict[str, object]]] = {}
+        self._workflow_jobs: dict[str, dict[str, dict[str, dict[str, object]]]] = {}
 
     def list_repositories(self) -> list[Repository]:
         return [replace(repository) for repository in self._repositories.values()]
@@ -642,6 +680,83 @@ class InMemoryRepositoryState:
             return None
         return dict(pr_result)
 
+    def create_workflow_job(
+        self,
+        repository_id: str,
+        finding_id: str,
+        operation: str,
+        payload: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        self.get_finding_status(repository_id, finding_id)
+        job_id = f"job_{uuid4().hex[:12]}"
+        queued_job = {
+            "job_id": job_id,
+            "finding_id": finding_id,
+            "operation": operation,
+            "status": "queued",
+            "created_at": self._current_timestamp(),
+            "started_at": None,
+            "completed_at": None,
+            "result_summary": "",
+            "payload": dict(payload or {}),
+        }
+        self._workflow_jobs.setdefault(repository_id, {}).setdefault(finding_id, {})[job_id] = queued_job
+        return dict(queued_job)
+
+    def get_workflow_job(self, repository_id: str, finding_id: str, job_id: str) -> dict[str, object] | None:
+        self.get_finding_status(repository_id, finding_id)
+        workflow_job = self._workflow_jobs.get(repository_id, {}).get(finding_id, {}).get(job_id)
+        if workflow_job is None:
+            return None
+        return dict(workflow_job)
+
+    def get_latest_workflow_job(self, repository_id: str, finding_id: str) -> dict[str, object] | None:
+        self.get_finding_status(repository_id, finding_id)
+        workflow_jobs = self._workflow_jobs.get(repository_id, {}).get(finding_id, {})
+        if not workflow_jobs:
+            return None
+        latest_job = max(
+            workflow_jobs.values(),
+            key=lambda item: (str(item.get("created_at", "")), str(item.get("job_id", ""))),
+        )
+        return dict(latest_job)
+
+    def mark_workflow_job_running(self, repository_id: str, finding_id: str, job_id: str) -> dict[str, object]:
+        workflow_job = self._require_workflow_job(repository_id, finding_id, job_id)
+        workflow_job["status"] = "running"
+        workflow_job["started_at"] = self._current_timestamp()
+        return dict(workflow_job)
+
+    def complete_workflow_job(
+        self,
+        repository_id: str,
+        finding_id: str,
+        job_id: str,
+        result_payload: dict[str, object],
+    ) -> dict[str, object]:
+        workflow_job = self._require_workflow_job(repository_id, finding_id, job_id)
+        workflow_job["status"] = "completed"
+        workflow_job["completed_at"] = self._current_timestamp()
+        workflow_job["result_summary"] = str(result_payload.get("summary", "Workflow job completed."))
+        workflow_job["result_payload"] = dict(result_payload)
+        return dict(workflow_job)
+
+    def fail_workflow_job(
+        self,
+        repository_id: str,
+        finding_id: str,
+        job_id: str,
+        error_message: str,
+    ) -> dict[str, object]:
+        workflow_job = self._require_workflow_job(repository_id, finding_id, job_id)
+        workflow_job["status"] = "failed"
+        workflow_job["completed_at"] = self._current_timestamp()
+        workflow_job["result_summary"] = error_message
+        workflow_job["result_payload"] = {
+            "summary": error_message,
+        }
+        return dict(workflow_job)
+
     def _is_git_repository(self, repo_path: Path) -> bool:
         try:
             result = self._run_git(repo_path, "rev-parse", "--is-inside-work-tree")
@@ -812,6 +927,12 @@ class InMemoryRepositoryState:
             ],
         }
 
+    def _require_workflow_job(self, repository_id: str, finding_id: str, job_id: str) -> dict[str, object]:
+        workflow_job = self._workflow_jobs.get(repository_id, {}).get(finding_id, {}).get(job_id)
+        if workflow_job is None:
+            raise KeyError(job_id)
+        return workflow_job
+
     def _current_timestamp(self) -> str:
         return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -981,6 +1102,44 @@ class FileBackedRepositoryState(InMemoryRepositoryState):
         self._persist_state()
         return pr_result
 
+    def create_workflow_job(
+        self,
+        repository_id: str,
+        finding_id: str,
+        operation: str,
+        payload: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        workflow_job = super().create_workflow_job(repository_id, finding_id, operation, payload)
+        self._persist_state()
+        return workflow_job
+
+    def mark_workflow_job_running(self, repository_id: str, finding_id: str, job_id: str) -> dict[str, object]:
+        workflow_job = super().mark_workflow_job_running(repository_id, finding_id, job_id)
+        self._persist_state()
+        return workflow_job
+
+    def complete_workflow_job(
+        self,
+        repository_id: str,
+        finding_id: str,
+        job_id: str,
+        result_payload: dict[str, object],
+    ) -> dict[str, object]:
+        workflow_job = super().complete_workflow_job(repository_id, finding_id, job_id, result_payload)
+        self._persist_state()
+        return workflow_job
+
+    def fail_workflow_job(
+        self,
+        repository_id: str,
+        finding_id: str,
+        job_id: str,
+        error_message: str,
+    ) -> dict[str, object]:
+        workflow_job = super().fail_workflow_job(repository_id, finding_id, job_id, error_message)
+        self._persist_state()
+        return workflow_job
+
     def _load_persisted_state(self) -> None:
         if not self._state_path.exists():
             return
@@ -1018,6 +1177,13 @@ class FileBackedRepositoryState(InMemoryRepositoryState):
             repository_id: {finding_id: dict(pr_result) for finding_id, pr_result in prs.items()}
             for repository_id, prs in payload.get("github_pull_requests", {}).items()
         }
+        self._workflow_jobs = {
+            repository_id: {
+                finding_id: {job_id: dict(job_payload) for job_id, job_payload in jobs.items()}
+                for finding_id, jobs in findings.items()
+            }
+            for repository_id, findings in payload.get("workflow_jobs", {}).items()
+        }
 
     def _persist_state(self) -> None:
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1030,6 +1196,7 @@ class FileBackedRepositoryState(InMemoryRepositoryState):
             "local_git_applies": self._local_git_applies,
             "remote_git_pushes": self._remote_git_pushes,
             "github_pull_requests": self._github_pull_requests,
+            "workflow_jobs": self._workflow_jobs,
         }
         self._state_path.write_text(json.dumps(payload, indent=2, sort_keys=True))
 
@@ -1118,6 +1285,44 @@ class SQLiteBackedRepositoryState(InMemoryRepositoryState):
         self._persist_state()
         return pr_result
 
+    def create_workflow_job(
+        self,
+        repository_id: str,
+        finding_id: str,
+        operation: str,
+        payload: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        workflow_job = super().create_workflow_job(repository_id, finding_id, operation, payload)
+        self._persist_state()
+        return workflow_job
+
+    def mark_workflow_job_running(self, repository_id: str, finding_id: str, job_id: str) -> dict[str, object]:
+        workflow_job = super().mark_workflow_job_running(repository_id, finding_id, job_id)
+        self._persist_state()
+        return workflow_job
+
+    def complete_workflow_job(
+        self,
+        repository_id: str,
+        finding_id: str,
+        job_id: str,
+        result_payload: dict[str, object],
+    ) -> dict[str, object]:
+        workflow_job = super().complete_workflow_job(repository_id, finding_id, job_id, result_payload)
+        self._persist_state()
+        return workflow_job
+
+    def fail_workflow_job(
+        self,
+        repository_id: str,
+        finding_id: str,
+        job_id: str,
+        error_message: str,
+    ) -> dict[str, object]:
+        workflow_job = super().fail_workflow_job(repository_id, finding_id, job_id, error_message)
+        self._persist_state()
+        return workflow_job
+
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self._state_path)
         connection.row_factory = sqlite3.Row
@@ -1161,6 +1366,17 @@ class SQLiteBackedRepositoryState(InMemoryRepositoryState):
                     finding_id TEXT NOT NULL,
                     payload TEXT NOT NULL,
                     PRIMARY KEY (artifact_kind, repository_id, finding_id)
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS workflow_jobs (
+                    repository_id TEXT NOT NULL,
+                    finding_id TEXT NOT NULL,
+                    job_id TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    PRIMARY KEY (repository_id, finding_id, job_id)
                 )
                 """
             )
@@ -1235,6 +1451,9 @@ class SQLiteBackedRepositoryState(InMemoryRepositoryState):
             artifacts = connection.execute(
                 "SELECT artifact_kind, repository_id, finding_id, payload FROM artifacts"
             ).fetchall()
+            workflow_jobs = connection.execute(
+                "SELECT repository_id, finding_id, job_id, payload FROM workflow_jobs"
+            ).fetchall()
 
         if repositories:
             self._repositories = {}
@@ -1264,6 +1483,7 @@ class SQLiteBackedRepositoryState(InMemoryRepositoryState):
         self._local_git_applies = {}
         self._remote_git_pushes = {}
         self._github_pull_requests = {}
+        self._workflow_jobs = {}
 
         artifact_targets = {
             "approval_record": self._approval_records,
@@ -1280,10 +1500,16 @@ class SQLiteBackedRepositoryState(InMemoryRepositoryState):
                 continue
             target.setdefault(str(row["repository_id"]), {})[str(row["finding_id"])] = json.loads(str(row["payload"]))
 
+        for row in workflow_jobs:
+            self._workflow_jobs.setdefault(str(row["repository_id"]), {}).setdefault(str(row["finding_id"]), {})[
+                str(row["job_id"])
+            ] = json.loads(str(row["payload"]))
+
     def _persist_state(self) -> None:
         with closing(self._connect()) as connection:
             connection.execute("DELETE FROM finding_statuses")
             connection.execute("DELETE FROM artifacts")
+            connection.execute("DELETE FROM workflow_jobs")
 
             for repository_id, statuses in self._finding_statuses.items():
                 for finding_id, status in statuses.items():
@@ -1316,6 +1542,22 @@ class SQLiteBackedRepositoryState(InMemoryRepositoryState):
                                 artifact_kind,
                                 repository_id,
                                 finding_id,
+                                json.dumps(payload, sort_keys=True),
+                            ),
+                        )
+
+            for repository_id, finding_jobs in self._workflow_jobs.items():
+                for finding_id, jobs in finding_jobs.items():
+                    for job_id, payload in jobs.items():
+                        connection.execute(
+                            """
+                            INSERT INTO workflow_jobs (repository_id, finding_id, job_id, payload)
+                            VALUES (?, ?, ?, ?)
+                            """,
+                            (
+                                repository_id,
+                                finding_id,
+                                job_id,
                                 json.dumps(payload, sort_keys=True),
                             ),
                         )

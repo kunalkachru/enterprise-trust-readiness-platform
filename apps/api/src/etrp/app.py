@@ -1,3 +1,6 @@
+from pathlib import Path
+from threading import Thread
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
@@ -29,6 +32,11 @@ class ApprovalRequest(BaseModel):
     note: str | None = None
 
 
+class WorkflowJobRequest(BaseModel):
+    operation: str
+    target_repo_path: str | None = None
+
+
 def build_app_metadata(settings: Settings) -> dict[str, str]:
     return {
         "name": settings.app_name,
@@ -54,6 +62,44 @@ def create_app(
 
     app = FastAPI(title=settings.app_name)
 
+    def _workflow_job_snapshot(job: dict[str, object]) -> dict[str, object]:
+        return {
+            "job_id": job["job_id"],
+            "operation": job["operation"],
+            "status": job["status"],
+            "created_at": job["created_at"],
+            "started_at": job.get("started_at"),
+            "completed_at": job.get("completed_at"),
+            "result_summary": job.get("result_summary", ""),
+        }
+
+    def _run_workflow_job(
+        repository_id: str,
+        finding_id: str,
+        job_id: str,
+        operation: str,
+        payload: dict[str, object],
+    ) -> None:
+        try:
+            state.mark_workflow_job_running(repository_id, finding_id, job_id)
+            if operation == "target_repo_validation":
+                result_payload = state.execute_validation_run_against_target_repo(repository_id, finding_id)
+            elif operation == "local_git_apply":
+                target_repo_path = str(payload.get("target_repo_path", "")).strip()
+                if target_repo_path == "":
+                    raise ValueError("Target repo path is required for local git apply jobs")
+                result_payload = state.apply_pr_export_to_target_repo(repository_id, finding_id, Path(target_repo_path))
+            elif operation == "remote_git_push":
+                result_payload = state.push_applied_branch_to_remote(repository_id, finding_id)
+            elif operation == "github_pull_request":
+                result_payload = state.create_github_pull_request(repository_id, finding_id)
+            else:
+                raise ValueError(f"Unsupported workflow job operation: {operation}")
+
+            state.complete_workflow_job(repository_id, finding_id, job_id, result_payload)
+        except Exception as exc:
+            state.fail_workflow_job(repository_id, finding_id, job_id, str(exc))
+
     def attach_patch_proposals(repository_id: str, ranked_items: list[dict[str, object]]) -> list[dict[str, object]]:
         enriched_items: list[dict[str, object]] = []
         for item in ranked_items:
@@ -63,18 +109,25 @@ def create_app(
             local_git_apply = state.get_local_git_apply(repository_id, str(item["finding_id"]))
             remote_git_push = state.get_remote_git_push(repository_id, str(item["finding_id"]))
             github_pull_request = state.get_github_pull_request(repository_id, str(item["finding_id"]))
+            latest_workflow_job = state.get_latest_workflow_job(repository_id, str(item["finding_id"]))
             if patch_proposal is None:
                 if validation_run is None:
                     if pr_export is None:
                         if local_git_apply is None:
                             if remote_git_push is None:
                                 if github_pull_request is None:
-                                    enriched_items.append(item)
+                                    enriched_item = dict(item)
+                                    if latest_workflow_job is not None:
+                                        enriched_item["latest_workflow_job"] = _workflow_job_snapshot(latest_workflow_job)
+                                    enriched_items.append(enriched_item)
                                 else:
-                                    enriched_items.append({
+                                    enriched_item = {
                                         **item,
                                         "github_pull_request": github_pull_request,
-                                    })
+                                    }
+                                    if latest_workflow_job is not None:
+                                        enriched_item["latest_workflow_job"] = _workflow_job_snapshot(latest_workflow_job)
+                                    enriched_items.append(enriched_item)
                             else:
                                 enriched_item = {
                                     **item,
@@ -82,6 +135,8 @@ def create_app(
                                 }
                                 if github_pull_request is not None:
                                     enriched_item["github_pull_request"] = github_pull_request
+                                if latest_workflow_job is not None:
+                                    enriched_item["latest_workflow_job"] = _workflow_job_snapshot(latest_workflow_job)
                                 enriched_items.append(enriched_item)
                         else:
                             enriched_item = {
@@ -92,6 +147,8 @@ def create_app(
                                 enriched_item["remote_git_push"] = remote_git_push
                             if github_pull_request is not None:
                                 enriched_item["github_pull_request"] = github_pull_request
+                            if latest_workflow_job is not None:
+                                enriched_item["latest_workflow_job"] = _workflow_job_snapshot(latest_workflow_job)
                             enriched_items.append(enriched_item)
                     else:
                         enriched_item = {
@@ -104,6 +161,8 @@ def create_app(
                             enriched_item["remote_git_push"] = remote_git_push
                         if github_pull_request is not None:
                             enriched_item["github_pull_request"] = github_pull_request
+                        if latest_workflow_job is not None:
+                            enriched_item["latest_workflow_job"] = _workflow_job_snapshot(latest_workflow_job)
                         enriched_items.append(enriched_item)
                 else:
                     enriched_item = {
@@ -118,6 +177,8 @@ def create_app(
                         enriched_item["remote_git_push"] = remote_git_push
                     if github_pull_request is not None:
                         enriched_item["github_pull_request"] = github_pull_request
+                    if latest_workflow_job is not None:
+                        enriched_item["latest_workflow_job"] = _workflow_job_snapshot(latest_workflow_job)
                     enriched_items.append(enriched_item)
                 continue
 
@@ -135,6 +196,8 @@ def create_app(
                 enriched_item["remote_git_push"] = remote_git_push
             if github_pull_request is not None:
                 enriched_item["github_pull_request"] = github_pull_request
+            if latest_workflow_job is not None:
+                enriched_item["latest_workflow_job"] = _workflow_job_snapshot(latest_workflow_job)
 
             enriched_items.append(enriched_item)
 
@@ -352,6 +415,41 @@ def create_app(
         return {
             "finding_id": finding_id,
             "github_pull_request": github_pull_request,
+        }
+
+    @app.post(f"{settings.api_base_path}/repositories/{{repository_id}}/findings/{{finding_id}}/jobs")
+    def create_workflow_job(repository_id: str, finding_id: str, request: WorkflowJobRequest) -> dict[str, object]:
+        try:
+            state.get_finding_status(repository_id, finding_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Finding not found") from exc
+
+        payload: dict[str, object] = {}
+        if request.target_repo_path is not None:
+            payload["target_repo_path"] = request.target_repo_path
+
+        workflow_job = state.create_workflow_job(repository_id, finding_id, request.operation, payload)
+        Thread(
+            target=_run_workflow_job,
+            args=(repository_id, finding_id, str(workflow_job["job_id"]), request.operation, payload),
+            daemon=True,
+        ).start()
+        return {
+            "job": _workflow_job_snapshot(workflow_job),
+        }
+
+    @app.get(f"{settings.api_base_path}/repositories/{{repository_id}}/findings/{{finding_id}}/jobs/{{job_id}}")
+    def get_workflow_job(repository_id: str, finding_id: str, job_id: str) -> dict[str, object]:
+        try:
+            workflow_job = state.get_workflow_job(repository_id, finding_id, job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Finding not found") from exc
+
+        if workflow_job is None:
+            raise HTTPException(status_code=404, detail="Workflow job not found")
+
+        return {
+            "job": _workflow_job_snapshot(workflow_job),
         }
 
     return app
